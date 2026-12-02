@@ -12,9 +12,12 @@
 //     ou à un super-admin plateforme (superAdmin:true sur son document
 //     admins/{email}) pour créer/gérer n'importe quelle caserne — c'est
 //     lui qui onboarde une nouvelle amicale sur la plateforme
-//   - admins : un utilisateur connecté peut lire uniquement SON PROPRE
-//     document (nécessaire pour isAdmin()/obtenirOrganisationAdmin()),
-//     pas la collection entière
+//   - admins : un utilisateur connecté peut lire SON PROPRE document
+//     (nécessaire pour isAdmin()/obtenirOrganisationAdmin()). La page
+//     Configuration de l'appli gère les accès : un admin liste, ajoute et
+//     retire les admins de SA caserne (jamais un super-admin, jamais lui-
+//     même, jamais une autre caserne) ; un super-admin gère toutes les
+//     casernes. L'identifiant du document est l'e-mail en minuscules.
 //   - equipes/secteurs/passages/pins : lecture/écriture ouvertes à toute
 //     session authentifiée (y compris anonyme/équipier), SANS distinction
 //     de caserne pour l'instant — décision temporaire, voir le bloc ⚠️
@@ -64,10 +67,47 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/admins/$(request.auth.token.email.lower())).data.get('superAdmin', false) == true;
     }
 
+    // Gestion des accès administrateurs (page Configuration). Le document est admins/{e-mail en minuscules},
+    // avec { email, organisationId, grantedAt, grantedBy } ; superAdmin:true ne se pose que dans la console.
+    // Un compte sans organisationId (créé avant le multi-tenant) vaut « pacy », comme dans organisationIdAdmin().
     match /admins/{email} {
-      allow read: if request.auth != null
+      // Lecture d'un document : le sien, ou celui d'un admin (non super-admin) de la même caserne ; un super-admin lit tout.
+      allow get: if request.auth != null
         && request.auth.token.email != null
-        && request.auth.token.email.lower() == email;
+        && (request.auth.token.email.lower() == email
+            || estSuperAdmin()
+            || (estAdmin()
+                && resource.data.get('organisationId', 'pacy') == organisationIdAdmin()
+                && resource.data.get('superAdmin', false) == false));
+
+      // Liste : un super-admin lit tout ; un admin n'obtient que sa caserne, à condition de filtrer sa requête
+      // (where organisationId == sa caserne) : une règle ne filtre pas, elle doit être vraie pour tout le résultat.
+      allow list: if estSuperAdmin()
+        || (estAdmin() && resource.data.organisationId == organisationIdAdmin());
+
+      // Ajout : l'identifiant est l'e-mail en minuscules ; un admin ne crée que pour SA caserne et jamais un super-admin.
+      allow create: if estAdmin()
+        && email == email.lower()
+        && request.resource.data.email == email
+        && (estSuperAdmin()
+            || (request.resource.data.organisationId == organisationIdAdmin()
+                && request.resource.data.get('superAdmin', false) == false));
+
+      // Modification : sur les admins de sa caserne, sans changer de caserne ni promouvoir en super-admin.
+      allow update: if estAdmin()
+        && (estSuperAdmin()
+            || (resource.data.get('organisationId', 'pacy') == organisationIdAdmin()
+                && resource.data.get('superAdmin', false) == false
+                && request.resource.data.organisationId == organisationIdAdmin()
+                && request.resource.data.get('superAdmin', false) == false));
+
+      // Retrait : jamais son propre compte (on ne se verrouille pas dehors) ; un admin ne retire ni un super-admin
+      // ni un admin d'une autre caserne.
+      allow delete: if estAdmin()
+        && request.auth.token.email.lower() != email
+        && (estSuperAdmin()
+            || (resource.data.get('organisationId', 'pacy') == organisationIdAdmin()
+                && resource.data.get('superAdmin', false) == false));
     }
 
     match /organisations/{slug} {
