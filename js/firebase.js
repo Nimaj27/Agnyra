@@ -226,6 +226,47 @@ async function estSuperAdminEmail(email) {
   return snap.exists() && snap.data()?.superAdmin === true;
 }
 
+// ── Accès administrateurs (page Configuration) ──
+// Un accès = un document admins/{e-mail en minuscules} = { email, organisationId, grantedAt, grantedBy }. Les règles Firestore
+// (firestore.rules) laissent un admin lister, ajouter et retirer ceux de SA caserne (jamais un super-admin, jamais lui-même) ;
+// un super-admin gère toutes les casernes. Ces écritures sont directes, sans file hors ligne : l'admin doit savoir tout de
+// suite si les règles les acceptent ou les refusent. Elles exigent donc le réseau et échouent au bout de 12 s.
+const normaliserEmailAdmin = (e) => String(e || "").trim().toLowerCase();
+const emailAdminValide = (e) => /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]{2,}$/.test(e);
+async function operationAdmin(operation) {
+  if (!isOnline()) throw new Error("Connexion requise pour gérer les accès");
+  let minuteur;
+  const delai = new Promise((_, refus) => { minuteur = setTimeout(() => refus(new Error("Le réseau est trop lent, réessaie dans un instant")), 12000); });
+  try { return await Promise.race([operation(), delai]); } finally { clearTimeout(minuteur); }
+}
+// [{ id, email, organisationId, superAdmin, grantedAt, grantedBy }], triés par caserne puis e-mail. Un super-admin lit
+// toute la collection ; un admin ne peut lire que sa caserne (les règles exigent le filtre).
+async function listerAdmins({ superAdmin = false, organisationId = null } = {}) {
+  const requete = superAdmin
+    ? collection(db, COLLECTIONS.ADMINS)
+    : query(collection(db, COLLECTIONS.ADMINS), where("organisationId", "==", organisationId));
+  const snap = await operationAdmin(() => getDocs(requete));
+  return snap.docs.map(d => {
+    const v = d.data();
+    return { id: d.id, email: v.email || d.id, organisationId: v.organisationId || null, superAdmin: v.superAdmin === true,
+             grantedAt: v.grantedAt || null, grantedBy: v.grantedBy || null };
+  }).sort((a, b) => (a.organisationId || "").localeCompare(b.organisationId || "") || a.email.localeCompare(b.email));
+}
+async function ajouterAdmin({ email, organisationId, par = null }) {
+  const id = normaliserEmailAdmin(email);
+  if (!emailAdminValide(id)) throw new Error("Adresse e-mail invalide");
+  if (!organisationId) throw new Error("Caserne inconnue");
+  await operationAdmin(() => setDoc(doc(db, COLLECTIONS.ADMINS, id),
+    { email: id, organisationId, grantedAt: new Date().toISOString(), grantedBy: par }, { merge: true }));
+  return id;
+}
+async function retirerAdmin(email, { moi = null } = {}) {
+  const id = normaliserEmailAdmin(email);
+  if (!id) throw new Error("Adresse e-mail manquante");
+  if (id === normaliserEmailAdmin(moi)) throw new Error("Tu ne peux pas retirer ton propre accès");
+  await operationAdmin(() => deleteDoc(doc(db, COLLECTIONS.ADMINS, id)));
+}
+
 // Connexion par code PIN, scopée à une caserne (chantier multi-tenant,
 // point 3 — code caserne saisi explicitement). La clé du document dans
 // /pins combine caserne + PIN ("<organisationId>_<pin>") : deux casernes
@@ -302,6 +343,7 @@ export {
   definirOrganisationCourante, organisationCourante,
   loginGoogle, getLoginRedirect, logoutGoogle, onAuth, isAdmin, loginPin,
   obtenirOrganisationAdmin, estSuperAdminEmail,
+  listerAdmins, ajouterAdmin, retirerAdmin, normaliserEmailAdmin, emailAdminValide,
   assurerSession, estAnonyme,
   creerOrganisation, obtenirOrganisation, listerOrganisations, identifierOrganisation,
   where, orderBy, serverTimestamp, increment,

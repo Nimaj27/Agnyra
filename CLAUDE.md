@@ -712,6 +712,35 @@ distinct « Sans réponse »** plutôt que de garder « Absent ».
   réponse », don ensuite, suppression, refus au 3ᵉ passage, avancement, passages anciens non migrés, compteurs) et fenêtres de relance et de
   secteur dans Chromium. **Non testé dans l'application déployée.**
 
+## Accès administrateurs : page Configuration fonctionnelle, règles `admins` (02/12)
+
+Question de l'utilisateur : « comment j'ajoute des accès aux personnes dans la vue Amicale ? ». Le champ « Admins autorisés (emails) » de la page
+Config **n'a jamais pu fonctionner** : il voulait lister puis écrire `admins/{email}`, or les règles n'autorisaient que la lecture de SON PROPRE
+document (vérifié à l'émulateur : lister la collection et y écrire sont refusés, même pour un super-admin). Les accès se créaient donc à la main dans
+la console Firebase (document `admins/<e-mail en minuscules>` avec `organisationId`).
+- **Règles** (`firestore.rules`, bloc `match /admins/{email}`) : lecture de son propre document ; un admin lit et **liste** (requête filtrée
+  `where organisationId == sa caserne`, exigence des règles) les admins de sa caserne ; un super-admin lit/liste tout ; **création** : identifiant
+  en minuscules, champ `email` = identifiant, un admin ne crée que pour SA caserne et jamais un `superAdmin` ; **modification** : seulement les
+  admins de sa caserne, sans changer de caserne ni promouvoir en super-admin ; **suppression** : jamais son propre compte (même un super-admin), un admin ne
+  retire ni un super-admin ni une autre caserne. Un compte sans `organisationId` (ancien) vaut « pacy » ; un super-admin sans `organisationId`
+  (cas du compte de l'utilisateur) n'est lisible que par un super-admin. `superAdmin:true` ne se pose que dans la console.
+- **Fonctions** (`firebase.js`) : `listerAdmins({superAdmin, organisationId})`, `ajouterAdmin({email, organisationId, par})` (`setDoc` merge,
+  `{email, organisationId, grantedAt, grantedBy}`), `retirerAdmin(email, {moi})`, `normaliserEmailAdmin`, `emailAdminValide`. Écritures **directes,
+  sans file hors ligne** (`operationAdmin` : réseau requis, 12 s maximum) : l'admin doit voir tout de suite si les règles acceptent ou refusent.
+- **Interface** (`renderConfig`, `htmlListeAcces`, `messageErreurAcces`) : carte « 👥 Accès à l'espace Amicale » : liste (badges « Vous », « Super-admin »,
+  nom de la caserne pour un super-admin), « Retirer » (confirmation ; masqué pour soi-même et, hors super-admin, pour un super-admin), ajout par e-mail
+  (un super-admin choisit la caserne). Enregistrer la configuration n'écrit plus `admins` (la clé `config.admins` des anciennes versions reste, inerte).
+  Si Firestore refuse, le message demande de **republier `firestore.rules`**.
+- **À faire à la main après déploiement** : republier `firestore.rules` dans la console Firebase (Firestore → Règles → Publier) ; la CI ne le fait pas.
+  Avant cela, la carte affiche ce message d'erreur et le reste de l'appli n'est pas touché.
+- Limites : un admin simple ne voit dans la liste que les comptes qui portent `organisationId` (un ancien compte sans ce champ est visible de lui seulement
+  pour sa propre ligne « Vous ») ; un compte déjà admin d'une autre caserne ne peut pas être ajouté par un admin simple (refusé) ; la personne doit se
+  connecter avec l'adresse exacte saisie (compte Google).
+- **Testé à l'émulateur Firestore** (Java + `firebase-tools` + `@firebase/rules-unit-testing` ; le jar de l'émulateur se télécharge dans ce bac à sable) :
+  29 groupes de vérifications sur les règles (lecture, liste, ajout, modification, retrait, anonymes, régressions) et 19 sur les vraies fonctions de
+  `firebase.js` branchées sur ces règles (dont : une personne ajoutée a réellement accès à `config`, une personne retirée le perd aussitôt) ; interface dans
+  Chromium (admin simple, super-admin, refus, liste illisible, texte piégé échappé). **Non testé dans l'application déployée.**
+
 ## Structure du code
 
 Build modulaire → fichier unique. Ne jamais éditer `index-monofichier.html`

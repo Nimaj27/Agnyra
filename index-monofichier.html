@@ -1581,6 +1581,18 @@ body {
 .rd-btn--sugg span { font-weight: 400; color: var(--ardoise-mid); }
 .rd-note { margin-top: 4px; color: var(--ardoise-mid); font-size: .76rem; }
 
+/* Page Configuration : accès à l'espace Amicale */
+.acces-liste { list-style: none; margin: 0 0 var(--sp-3); padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.acces-ligne { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--gris-bord); border-radius: var(--r-sm); background: var(--blanc); }
+.acces-email { flex: 1 1 200px; min-width: 0; font-weight: 600; font-size: .88rem; overflow-wrap: anywhere; }
+.acces-badge { padding: 2px 8px; border-radius: 999px; background: #F3F4F6; color: var(--ardoise-mid); font-size: .7rem; font-weight: 700; }
+.acces-badge--moi { background: var(--vert-light); color: #14532D; }
+.acces-badge--super { background: var(--jaune-light); color: #78350F; }
+.acces-vide { margin: 0 0 var(--sp-3); font-size: .85rem; color: var(--ardoise-mid); }
+.acces-erreur { margin: 0 0 var(--sp-3); padding: 10px 12px; border-radius: var(--r-sm); background: var(--jaune-light); color: #78350F; font-size: .85rem; line-height: 1.45; }
+.acces-ajout { display: flex; flex-wrap: wrap; gap: 8px; }
+.acces-ajout .input { flex: 1 1 220px; margin: 0; }
+
 /* Relance au 3ᵉ passage : le foyer encore absent sera compté comme traité */
 .rl-dernier { margin: 0; padding: 8px 10px; border-radius: var(--r-sm); background: var(--jaune-light); color: #78350F; font-size: .82rem; font-weight: 600; }
 
@@ -1839,6 +1851,47 @@ async function estSuperAdminEmail(email) {
   if (!email) return false;
   const snap = await getDoc(doc(db, COLLECTIONS.ADMINS, String(email).trim().toLowerCase()));
   return snap.exists() && snap.data()?.superAdmin === true;
+}
+
+// ── Accès administrateurs (page Configuration) ──
+// Un accès = un document admins/{e-mail en minuscules} = { email, organisationId, grantedAt, grantedBy }. Les règles Firestore
+// (firestore.rules) laissent un admin lister, ajouter et retirer ceux de SA caserne (jamais un super-admin, jamais lui-même) ;
+// un super-admin gère toutes les casernes. Ces écritures sont directes, sans file hors ligne : l'admin doit savoir tout de
+// suite si les règles les acceptent ou les refusent. Elles exigent donc le réseau et échouent au bout de 12 s.
+const normaliserEmailAdmin = (e) => String(e || "").trim().toLowerCase();
+const emailAdminValide = (e) => /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]{2,}$/.test(e);
+async function operationAdmin(operation) {
+  if (!isOnline()) throw new Error("Connexion requise pour gérer les accès");
+  let minuteur;
+  const delai = new Promise((_, refus) => { minuteur = setTimeout(() => refus(new Error("Le réseau est trop lent, réessaie dans un instant")), 12000); });
+  try { return await Promise.race([operation(), delai]); } finally { clearTimeout(minuteur); }
+}
+// [{ id, email, organisationId, superAdmin, grantedAt, grantedBy }], triés par caserne puis e-mail. Un super-admin lit
+// toute la collection ; un admin ne peut lire que sa caserne (les règles exigent le filtre).
+async function listerAdmins({ superAdmin = false, organisationId = null } = {}) {
+  const requete = superAdmin
+    ? collection(db, COLLECTIONS.ADMINS)
+    : query(collection(db, COLLECTIONS.ADMINS), where("organisationId", "==", organisationId));
+  const snap = await operationAdmin(() => getDocs(requete));
+  return snap.docs.map(d => {
+    const v = d.data();
+    return { id: d.id, email: v.email || d.id, organisationId: v.organisationId || null, superAdmin: v.superAdmin === true,
+             grantedAt: v.grantedAt || null, grantedBy: v.grantedBy || null };
+  }).sort((a, b) => (a.organisationId || "").localeCompare(b.organisationId || "") || a.email.localeCompare(b.email));
+}
+async function ajouterAdmin({ email, organisationId, par = null }) {
+  const id = normaliserEmailAdmin(email);
+  if (!emailAdminValide(id)) throw new Error("Adresse e-mail invalide");
+  if (!organisationId) throw new Error("Caserne inconnue");
+  await operationAdmin(() => setDoc(doc(db, COLLECTIONS.ADMINS, id),
+    { email: id, organisationId, grantedAt: new Date().toISOString(), grantedBy: par }, { merge: true }));
+  return id;
+}
+async function retirerAdmin(email, { moi = null } = {}) {
+  const id = normaliserEmailAdmin(email);
+  if (!id) throw new Error("Adresse e-mail manquante");
+  if (id === normaliserEmailAdmin(moi)) throw new Error("Tu ne peux pas retirer ton propre accès");
+  await operationAdmin(() => deleteDoc(doc(db, COLLECTIONS.ADMINS, id)));
 }
 
 // Connexion par code PIN, scopée à une caserne (chantier multi-tenant,
@@ -5451,6 +5504,7 @@ function parseCSV(text) {
 // Incrémenter le numéro mineur (x.Y) à chaque changement notable, le majeur
 // pour une refonte importante.
 const CHANGELOG = [
+  { version: "1.22", admin: true, date: "2026-12-02", texte: "Page Configuration : la nouvelle carte « Accès à l'espace Amicale » permet de gérer les administrateurs sans passer par la console Firebase : liste des personnes qui ont accès, ajout par adresse Google, retrait. Un admin gère les accès de sa caserne ; un super-admin gère toutes les casernes. L'ancien champ « Admins autorisés », qui n'avait aucun effet, est supprimé. Les règles Firestore (firestore.rules) doivent être republiées une fois dans la console pour que cette carte fonctionne." },
   { version: "1.21", date: "2026-11-25", texte: "Un foyer encore absent au 3ème passage prend désormais son propre statut « Sans réponse » (gris) au lieu de rester « Absent ». Il est toujours compté comme traité et n'est plus relancé ; on le reconnaît dans la liste des passages, dans la grille de la rue (numéro gris, avec sa légende), dans les statistiques, le bilan de l'équipe et le PDF. Le compteur « traités / boîtes restantes » de la page d'un secteur tient aussi compte de cette règle." },
   { version: "1.20", date: "2026-11-25", texte: "Foyers absents : au 3ème passage, un foyer encore absent est désormais compté comme traité (boîtes traitées et restantes, avancement de l'équipe, totaux du secteur) et retiré de la liste des relances. Il garde le statut « Absent » dans les passages. Avant le 3ème passage, rien ne change : un foyer absent reste à revoir et n'est pas compté comme traité. La fenêtre de relance prévient au 3ème passage." },
   { version: "1.19", date: "2026-11-25", texte: "Progression des équipes : la barre et le palier (🔰 🥉 🥈 🥇 🏆) se calculent désormais sur les boîtes traitées (dons, offerts, refus) par rapport aux boîtes des secteurs de l'équipe, et non plus sur le nombre de secteurs clôturés. Une équipe qui n'a qu'un secteur avance donc avec sa tournée, au lieu de rester à 0 % puis de passer d'un coup à 100 %. Un secteur clôturé compte pour toutes ses boîtes, et la barre n'atteint 100 % que lorsque tout est traité. Les badges 🏁 Mission accomplie et 🔥 Série de 3 restent liés à la clôture des secteurs. Par ailleurs, un secteur passe maintenant automatiquement « En cours » à la première saisie (il restait « Affecté » jusqu'à sa clôture)." },
@@ -7880,6 +7934,33 @@ async function renderJournal() {
 //  CONFIG
 // ════════════════════════════════════════════════════════════
 
+// ── Accès administrateurs (page Config) ──
+// Liste des comptes admin : « Vous » pour son propre compte ; « Retirer » sauf pour soi-même et, hors super-admin, pour un
+// super-admin (les règles Firestore l'interdisent aussi). Un super-admin voit toutes les casernes et leur nom.
+function htmlListeAcces(admins, { moi, estSuper, nomsCasernes = {} }) {
+  const lignes = [...admins];
+  if (moi && !lignes.some(a => a.email === moi)) lignes.unshift({ email: moi, organisationId: null, superAdmin: !!estSuper });   // un ancien compte peut ne pas figurer dans la liste
+  if (!lignes.length) return `<p class="acces-vide">Aucun accès enregistré.</p>`;
+  return `<ul class="acces-liste">${lignes.map(a => {
+    const soi = a.email === moi;
+    const peutRetirer = !soi && (estSuper || !a.superAdmin);
+    return `<li class="acces-ligne">
+      <span class="acces-email">${h(a.email)}</span>
+      ${soi ? `<span class="acces-badge acces-badge--moi">Vous</span>` : ""}
+      ${a.superAdmin ? `<span class="acces-badge acces-badge--super">Super-admin</span>` : ""}
+      ${estSuper && a.organisationId ? `<span class="acces-badge">${h(nomsCasernes[a.organisationId] || a.organisationId)}</span>` : ""}
+      ${peutRetirer ? `<button type="button" class="btn btn--sm btn--ghost acces-retirer" data-acces-retirer="${h(a.email)}">Retirer</button>` : ""}
+    </li>`;
+  }).join("")}</ul>`;
+}
+// Message clair quand une opération sur les accès est refusée : le plus souvent, les règles Firestore ne sont pas republiées.
+function messageErreurAcces(e) {
+  if (e?.code === "permission-denied" || /permission/i.test(e?.message || "")) {
+    return "Refusé par Firestore. Si les règles viennent d'être mises à jour, republie le fichier firestore.rules dans la console Firebase (Firestore → Règles → Publier), puis recharge la page. Sinon, cette adresse a peut-être déjà un accès dans une autre caserne.";
+  }
+  return e?.message || "Erreur inconnue";
+}
+
 async function renderConfig() {
   if (APP.role !== "admin") { naviguer("#login"); return; }
   stopUnsubs();
@@ -7898,9 +7979,23 @@ async function renderConfig() {
       <input id="cfg-objectif" class="input" type="number" value="${config.objectif || ''}">
       <label class="label">Message affiché aux Amicalistes</label>
       <textarea id="cfg-message" class="input textarea" rows="3">${h(config.messageEquipiers || '')}</textarea>
-      <label class="label">Admins autorisés (emails, un par ligne)</label>
-      <textarea id="cfg-admins" class="input textarea" rows="5">${(config.admins || []).join('\n')}</textarea>
       <button id="btn-save-config" class="btn btn--primary">💾 Enregistrer</button>
+    </div>
+
+    <div class="form-card" style="margin-top:24px;">
+      <h2 style="font-size:1.05rem;font-weight:700;margin-bottom:8px;">👥 Accès à l'espace Amicale</h2>
+      <p style="font-size:.85rem;color:var(--ardoise-mid);margin-bottom:12px;line-height:1.5;">
+        Ces personnes administrent ${APP.estSuperAdmin ? "les casernes" : `la caserne ${h(APP.organisationNom || "")}`} : elles se connectent sur
+        <strong>agnyra.web.app</strong>, onglet « Amicale », avec leur <strong>compte Google</strong> (l'adresse saisie ci-dessous).
+        Les équipiers n'ont pas besoin de compte : ils se connectent avec le code PIN de leur équipe (page Équipes).
+      </p>
+      <div id="acces-liste"><div class="loader">Chargement…</div></div>
+      <label class="label" for="acces-email">Ajouter une personne (adresse Google)</label>
+      <div class="acces-ajout">
+        <input id="acces-email" type="email" class="input" placeholder="prenom.nom@gmail.com" autocomplete="off" autocapitalize="none" spellcheck="false">
+        ${APP.estSuperAdmin ? `<select id="acces-orga" class="input"></select>` : ""}
+        <button id="btn-acces-ajouter" class="btn btn--primary" type="button">Ajouter</button>
+      </div>
     </div>
 
     <div class="form-card" style="margin-top:24px;">
@@ -8180,28 +8275,75 @@ async function renderConfig() {
   });
 
   document.getElementById("btn-save-config")?.addEventListener("click", async () => {
-    const admins = [...new Set(document.getElementById("cfg-admins").value
-      .split('\n').map(e => e.trim().toLowerCase()).filter(Boolean))];
     try {
       await sauvegarderConfig({
         annee:           Number(document.getElementById("cfg-annee").value),
         dateDebut:       document.getElementById("cfg-debut").value,
         dateFin:         document.getElementById("cfg-fin").value,
         objectif:        Number(document.getElementById("cfg-objectif").value),
-        messageEquipiers: document.getElementById("cfg-message").value.trim(),
-        admins
+        messageEquipiers: document.getElementById("cfg-message").value.trim()
       });
-      // Synchronisation réelle de /admins : ajout ET révocation des anciens comptes.
-      const existants = await fsGetAll(COLLECTIONS.ADMINS);
-      const autorises = new Set(admins);
-      for (const ancien of existants) {
-        if (!autorises.has(String(ancien.id).toLowerCase())) await fsDelete(COLLECTIONS.ADMINS, ancien.id);
-      }
-      for (const email of admins) {
-        await fsSet(COLLECTIONS.ADMINS, email, { email, grantedAt: new Date().toISOString() });
-      }
       toast("Configuration sauvegardée ✅", "success");
     } catch(e) { toast(e.message, "error"); }
+  });
+
+  // ── Accès à l'espace Amicale : liste, ajout par e-mail, retrait ──
+  const moi = normaliserEmailAdmin(APP.user?.email);
+  let nomsCasernes = {};
+  const zoneAcces = document.getElementById("acces-liste");
+  async function chargerAcces() {
+    if (!zoneAcces) return;
+    try {
+      const liste = await listerAdmins({ superAdmin: !!APP.estSuperAdmin, organisationId: APP.organisationId });
+      zoneAcces.innerHTML = htmlListeAcces(liste, { moi, estSuper: !!APP.estSuperAdmin, nomsCasernes });
+    } catch (e) {
+      zoneAcces.innerHTML = `<p class="acces-erreur">${h(messageErreurAcces(e))}</p>`;
+    }
+  }
+  if (APP.estSuperAdmin) {
+    // Un super-admin choisit la caserne de la personne ajoutée (par défaut, celle qu'il administre en ce moment)
+    try {
+      const orgas = await listerOrganisations();
+      nomsCasernes = Object.fromEntries(orgas.map(o => [o.id, o.nom || o.id]));
+      const sel = document.getElementById("acces-orga");
+      if (sel) sel.innerHTML = orgas.map(o => `<option value="${h(o.id)}" ${o.id === APP.organisationId ? "selected" : ""}>${h(o.nom || o.id)}</option>`).join("");
+    } catch (e) { /* liste des casernes illisible : la caserne courante sert */ }
+  }
+  chargerAcces();
+
+  document.getElementById("btn-acces-ajouter")?.addEventListener("click", async () => {
+    const champ = document.getElementById("acces-email"), btn = document.getElementById("btn-acces-ajouter");
+    const email = normaliserEmailAdmin(champ.value);
+    if (!emailAdminValide(email)) { toast("Saisis une adresse e-mail valide (celle du compte Google de la personne)", "error"); champ.focus(); return; }
+    if (email === moi) { toast("C'est déjà ton adresse : tu as déjà accès", "info"); return; }
+    const organisationId = (APP.estSuperAdmin && document.getElementById("acces-orga")?.value) || APP.organisationId;
+    setLoading(btn, true);
+    try {
+      await ajouterAdmin({ email, organisationId, par: moi || null });
+      champ.value = "";
+      toast(`${email} peut maintenant se connecter à l'espace Amicale`, "success");
+      await chargerAcces();
+    } catch (e) {
+      toast(messageErreurAcces(e), "error");
+    }
+    setLoading(btn, false);
+  });
+  document.getElementById("acces-email")?.addEventListener("keydown", (e) => { if (e.key === "Enter") document.getElementById("btn-acces-ajouter")?.click(); });
+
+  zoneAcces?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-acces-retirer]");
+    if (!btn) return;
+    const email = btn.dataset.accesRetirer;
+    if (!confirm(`Retirer l'accès de ${email} ?\n\nCette personne ne pourra plus se connecter à l'espace Amicale.`)) return;
+    setLoading(btn, true);
+    try {
+      await retirerAdmin(email, { moi });
+      toast(`Accès de ${email} retiré`, "success");
+      await chargerAcces();
+    } catch (err) {
+      toast(messageErreurAcces(err), "error");
+      setLoading(btn, false);
+    }
   });
 }
 
