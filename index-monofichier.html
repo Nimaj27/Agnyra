@@ -151,6 +151,7 @@ body {
 .badge--don       { background: var(--vert-light); color: #14532D; }
 .badge--refuse    { background: var(--rouge-light); color: var(--rouge-dark); }
 .badge--absent    { background: var(--jaune-light); color: #92400E; }
+.badge--sans_reponse { background: #E5E7EB; color: #374151; }
 .badge--relance   { background: #FEF3C7; color: #92400E; }
 
 /* ── Page Login ──────────────────────────────────────────────── */
@@ -372,6 +373,7 @@ body {
 .tr--don td { border-left: 3px solid var(--vert); }
 .tr--refuse td { border-left: 3px solid var(--rouge); }
 .tr--absent td { border-left: 3px solid var(--jaune); }
+.tr--sans_reponse td { border-left: 3px solid #9CA3AF; }
 .td-actions { display: flex; gap: var(--sp-2); white-space: nowrap; }
 .pin-code { background: var(--gris-fond); padding: 2px 6px; border-radius: var(--r-sm); font-family: var(--font-mono); font-size: .9rem; }
 
@@ -580,6 +582,7 @@ body {
 .passage-item--don    .passage-statut-dot { background: var(--vert); }
 .passage-item--refuse .passage-statut-dot { background: var(--rouge); }
 .passage-item--absent .passage-statut-dot { background: var(--jaune); }
+.passage-item--sans_reponse .passage-statut-dot { background: #6B7280; }
 .passage-item--relance .passage-statut-dot { background: var(--orange); }
 .passage-statut-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
 .passage-info { flex: 1; min-width: 0; }
@@ -1577,6 +1580,33 @@ body {
 .rd-btn:hover { border-color: var(--rouge); }
 .rd-btn--sugg span { font-weight: 400; color: var(--ardoise-mid); }
 .rd-note { margin-top: 4px; color: var(--ardoise-mid); font-size: .76rem; }
+
+/* Relance au 3ᵉ passage : le foyer encore absent sera compté comme traité */
+.rl-dernier { margin: 0; padding: 8px 10px; border-radius: var(--r-sm); background: var(--jaune-light); color: #78350F; font-size: .82rem; font-weight: 600; }
+
+/* Regrouper des adresses (« Même boîte que… ») : choix de la rue avec suggestions, puis des numéros */
+.fu-modal { max-height: 90vh; overflow-y: auto; }
+.fu-aide { margin: 0 0 var(--sp-3); font-size: .85rem; color: var(--ardoise-mid); }
+.fu-choisies { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 30px; margin-bottom: var(--sp-3); }
+.fu-vide { font-size: .8rem; color: var(--ardoise-mid); }
+.fu-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border-radius: 999px; background: var(--vert-light); color: #14532D; font-size: .82rem; font-weight: 600; }
+.fu-chip em { font-style: normal; font-weight: 500; opacity: .8; }
+.fu-chip button { border: 0; background: transparent; padding: 0 4px; font: inherit; color: inherit; cursor: pointer; }
+.fu-note { margin: var(--sp-2) 0; font-size: .78rem; color: var(--ardoise-mid); }
+.fu-rues { display: flex; flex-direction: column; gap: 6px; max-height: 38vh; margin-top: var(--sp-2); overflow-y: auto; }
+.fu-rues-titre { font-size: .72rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--ardoise-mid); }
+.fu-rue { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1.5px solid var(--gris-bord); border-radius: var(--r-sm); background: var(--blanc); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.fu-rue:hover { border-color: var(--rouge); }
+.fu-tag { flex-shrink: 0; padding: 2px 8px; border-radius: 999px; font-size: .7rem; font-weight: 700; }
+.fu-tag--ici { background: var(--vert-light); color: #14532D; }
+.fu-tag--autre { background: var(--jaune-light); color: #78350F; }
+.fu-tag--aucun { background: #F3F4F6; color: var(--ardoise-mid); }
+.fu-rue-active { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: var(--sp-2) 0; }
+.fu-numeros { display: flex; flex-wrap: wrap; gap: 6px; max-height: 32vh; overflow-y: auto; }
+.fu-num { min-width: 44px; padding: 8px 10px; border: 1.5px solid var(--gris-bord); border-radius: var(--r-sm); background: var(--blanc); font: inherit; font-weight: 700; cursor: pointer; }
+.fu-num--on { background: var(--vert); border-color: var(--vert); color: #fff; }
+.fu-num--autre { border-style: dashed; border-color: var(--orange); }
+.fu-num:disabled { opacity: .45; cursor: not-allowed; }
 </style>
 </head>
 <body>
@@ -1898,6 +1928,31 @@ async function desaffecterEquipe(secteurId) {
 }
 async function cloturerSecteur(id) { return fsUpdate(COLLECTIONS.SECTEURS, id, { statut: STATUT_SECTEUR.TERMINE, dateFin: new Date().toISOString() }); }
 async function demarrerSecteur(id) { return fsUpdate(COLLECTIONS.SECTEURS, id, { statut: STATUT_SECTEUR.EN_COURS, dateDebut: new Date().toISOString() }); }
+
+// Un secteur passe « En cours » dès qu'une équipe y saisit un passage (avant, jamais : il restait « Affecté » jusqu'à
+// la clôture). Lecture rapide, puis écriture seulement si le secteur est encore « Affecté » : un secteur déjà en cours
+// ou clôturé n'est pas touché. Hors ligne on s'abstient (un cache périmé pourrait rouvrir un secteur clôturé entre-temps) :
+// le prochain passage en ligne, ou le tableau de bord de l'admin (demarrerSecteurs), s'en chargera.
+async function demarrerSecteurSiBesoin(secteurId) {
+  if (!isOnline()) return false;
+  const secteur = await fsGetRapide(COLLECTIONS.SECTEURS, secteurId);
+  if (!secteur || secteur.statut !== STATUT_SECTEUR.AFFECTE) return false;
+  await fsUpdate(COLLECTIONS.SECTEURS, secteurId, { statut: STATUT_SECTEUR.EN_COURS, dateDebut: new Date().toISOString() });
+  return true;
+}
+// Rattrapage (tableau de bord admin) : secteurs encore « Affecté » qui ont déjà des passages ; liste { id, dateDebut }
+// (date du premier passage, voir secteursADemarrer dans tournee.js). Chaque secteur est relu juste avant d'écrire : un
+// secteur clôturé entre-temps n'est pas rouvert. Rend le nombre de secteurs passés « En cours ».
+async function demarrerSecteurs(liste) {
+  let n = 0;
+  for (const { id, dateDebut } of liste) {
+    const secteur = await fsGet(COLLECTIONS.SECTEURS, id);
+    if (!secteur || secteur.statut !== STATUT_SECTEUR.AFFECTE) continue;
+    await fsUpdate(COLLECTIONS.SECTEURS, id, { statut: STATUT_SECTEUR.EN_COURS, dateDebut: dateDebut || new Date().toISOString() });
+    n++;
+  }
+  return n;
+}
 async function lireSecteurs() { return fsGetAllOrg(COLLECTIONS.SECTEURS); }
 async function secteursParEquipe(equipeId) {
   return fsQuery(COLLECTIONS.SECTEURS, where("equipeId", "==", equipeId));
@@ -1914,15 +1969,27 @@ function ecouterSecteurs(callback) {
 function ecouterSecteursEquipe(equipeId, callback) {
   return fsListen(COLLECTIONS.SECTEURS, callback, where("equipeId", "==", equipeId));
 }
+// Un foyer absent n'est pas « traité » : il reste à revoir. Mais après NB_PASSAGES_MAX passages sans réponse, l'équipe a fait
+// ce qu'elle pouvait : le foyer prend le statut « sans_reponse », compte comme traité (totaux, avancement) et n'est plus
+// relancé. nbPassages : 1 à la saisie puis +1 à chaque relance. Le prédicat reconnaît aussi les passages encore « absent » ou
+// « relance » qui ont déjà atteint ce nombre (saisis avant ce statut) : ils comptent pareil, sans migration.
+const NB_PASSAGES_MAX = 3;
+const STATUT_SANS_REPONSE = "sans_reponse";
+function sansReponseDefinitif(p) {
+  return !!p && (p.statut === STATUT_SANS_REPONSE
+    || ((p.statut === "absent" || p.statut === "relance") && (Number(p.nbPassages) || 1) >= NB_PASSAGES_MAX));
+}
+
 async function recalculerTotauxSecteur(secteurId) {
   const passages = await fsQuery(COLLECTIONS.PASSAGES, where("secteurId", "==", secteurId));
   let totalCollecte=0, nbFoyersVisites=0, nbFoyersAbsents=0, nbCalendriers=0;
   for (const p of passages) {
-    // Boîtes "traitées" : don, offert et refus (l'absent reste à revoir)
+    // Boîtes "traitées" : don, offert et refus, et le foyer sans réponse après NB_PASSAGES_MAX passages (l'absent reste à revoir)
     if (p.statut==="don")    { totalCollecte += Number(p.montant||0); nbFoyersVisites++; nbCalendriers++; }
     if (p.statut==="offert") { nbFoyersVisites++; nbCalendriers++; }
     if (p.statut==="refuse") { nbFoyersVisites++; }
-    if (p.statut==="absent" || p.statut==="relance") { nbFoyersAbsents++; }
+    if (sansReponseDefinitif(p)) nbFoyersVisites++;
+    else if (p.statut==="absent" || p.statut==="relance") nbFoyersAbsents++;
   }
   const totaux = { totalCollecte, nbFoyersVisites, nbFoyersAbsents, nbCalendriers, nbFoyersTotal: passages.length };
   await fsUpdate(COLLECTIONS.SECTEURS, secteurId, totaux);
@@ -1985,37 +2052,39 @@ function lireComplements(secteur, rue) {
 // ── Fusions d'adresses (une seule boîte pour plusieurs adresses) ──
 // Format : [{ principale: "11 Rue du Moulin", secondaires: ["13 Rue du Moulin", "2 Rue des Soupirs"] }]
 // Définitives : conservées d'une tournée à l'autre.
+// Une adresse regroupée peut se trouver dans une rue d'un AUTRE secteur de la commune (maison d'angle entre deux
+// secteurs) : ce secteur reçoit alors une fusion « miroir » ({ …, miroir:true }) pour qu'elle n'y soit ni comptée
+// ni proposée aux équipiers. Le calcul est dans geoloc.js (planifierFusion) ; ici, seulement la lecture et
+// l'écriture, en un lot atomique (tout est écrit ou rien, y compris hors ligne).
+
+// Secteurs de la caserne (celui d'origine en premier), lus vite (cache après 1 s) : suffisant pour préparer un
+// regroupement ou en proposer les adresses.
+async function lireSecteursVoisins(origine) {
+  let tous = [];
+  try { tous = await fsQueryRapide(COLLECTIONS.SECTEURS, where("organisationId", "==", organisationCourante())); }
+  catch (e) { /* voisins illisibles : on regroupe au moins dans le secteur d'origine */ }
+  return [origine, ...tous.filter(s => s.id !== origine.id)];
+}
+async function ecrireFusions(plan) {
+  const ids = Object.keys(plan);
+  if (!ids.length) return;
+  const lot = fsLot();
+  for (const id of ids) lot.modifier(COLLECTIONS.SECTEURS, id, { fusions: plan[id] });
+  await lot.valider();
+}
 
 async function fusionnerAdresses(secteurId, principale, secondaires) {
-  const secteur = await fsGet(COLLECTIONS.SECTEURS, secteurId);
-  if (!secteur) throw new Error("Secteur introuvable");
-  const fusions = secteur.fusions || [];
-
-  const norm = s => (s||'').toLowerCase().normalize('NFD')
-    .replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]/g,'');
-
-  // Retirer ces adresses d'éventuelles fusions existantes
-  const toutes = [principale, ...secondaires].map(norm);
-  let nettoyees = fusions
-    .filter(f => !toutes.includes(norm(f.principale)))
-    .map(f => ({
-      ...f,
-      secondaires: (f.secondaires||[]).filter(s => !toutes.includes(norm(s)))
-    }))
-    .filter(f => f.secondaires.length > 0);
-
-  nettoyees.push({ principale, secondaires: [...new Set(secondaires)] });
-  await fsUpdate(COLLECTIONS.SECTEURS, secteurId, { fusions: nettoyees });
-  return nettoyees.length;
+  const origine = await lireSecteur(secteurId, { rapide: true });
+  if (!origine) throw new Error("Secteur introuvable");
+  const plan = planifierFusion(await lireSecteursVoisins(origine), secteurId, principale, secondaires);
+  await ecrireFusions(plan);
+  return (plan[secteurId] || origine.fusions || []).length;
 }
 
 async function annulerFusion(secteurId, principale) {
-  const secteur = await fsGet(COLLECTIONS.SECTEURS, secteurId);
-  if (!secteur) throw new Error("Secteur introuvable");
-  const norm = s => (s||'').toLowerCase().normalize('NFD')
-    .replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]/g,'');
-  const fusions = (secteur.fusions || []).filter(f => norm(f.principale) !== norm(principale));
-  await fsUpdate(COLLECTIONS.SECTEURS, secteurId, { fusions });
+  const origine = await lireSecteur(secteurId, { rapide: true });
+  if (!origine) throw new Error("Secteur introuvable");
+  await ecrireFusions(planifierAnnulationFusion(await lireSecteursVoisins(origine), secteurId, principale));
 }
 
 // Renvoie la liste plate de toutes les adresses secondaires (à masquer des grilles)
@@ -2032,6 +2101,19 @@ function trouverFusion(secteur, adresse) {
   const a = norm(adresse);
   return secteur.fusions.find(f =>
     norm(f.principale) === a || (f.secondaires||[]).some(s => norm(s) === a)) || null;
+}
+
+// ── Nombre réel de boîtes aux lettres d'un secteur ──
+// Adresses de la base d'adresses pour ses rues, plus les numéros ajoutés à la main, moins les adresses regroupées
+// (comptées une seule fois) et les adresses marquées inhabitées. Seules les adresses regroupées qui sont réellement des
+// boîtes de CE secteur sont retranchées : une adresse d'un autre secteur, ou mal saisie, ne retire rien ici.
+function nbBoitesReelles(secteur) {
+  if (!secteur) return 0;
+  let n = nbFoyersSecteur(secteur);
+  n += Object.values(secteur.ruesComplements || {}).reduce((t, arr) => t + (arr || []).length, 0);
+  n -= new Set(adressesSecondaires(secteur).filter(a => adresseComptee(secteur, a)).map(normRue)).size;
+  n -= (secteur.inhabitees || []).length;
+  return Math.max(0, n);
 }
 
 // ── Adresses marquées inhabitées (retirées du décompte, définitif) ──
@@ -2116,8 +2198,8 @@ function totalRemis(equipe) {
 
 // tournee.js — Logique métier tournée calendriers
 
-const STATUT_PASSAGE = { DON:"don", OFFERT:"offert", REFUSE:"refuse", ABSENT:"absent", RELANCE:"relance" };
-const STATUT_PASSAGE_LABEL = { don:"Don collecté", offert:"Calendrier offert", refuse:"A refusé", absent:"Absent", relance:"À relancer" };
+const STATUT_PASSAGE = { DON:"don", OFFERT:"offert", REFUSE:"refuse", ABSENT:"absent", RELANCE:"relance", SANS_REPONSE:STATUT_SANS_REPONSE };
+const STATUT_PASSAGE_LABEL = { don:"Don collecté", offert:"Calendrier offert", refuse:"A refusé", absent:"Absent", relance:"À relancer", sans_reponse:"Sans réponse" };
 const MODE_PAIEMENT = { ESPECES:"especes", CHEQUE:"cheque", CARTE:"carte" };
 
 async function creerEquipe({ nom, membres=[], pin, organisationId=ORGANISATION_ACTUELLE }) {
@@ -2222,6 +2304,8 @@ async function ajouterPassage({ secteurId, equipeId, equipeNom, adresse, statut,
   const id = lot.ajouter(COLLECTIONS.PASSAGES, donnees);
   lot.modifier(COLLECTIONS.SECTEURS, secteurId, incrementsTotaux(null, donnees));
   await lot.valider();
+  // Premier passage d'un secteur « Affecté » : il passe « En cours » (sans attendre, sans jamais faire échouer la saisie)
+  demarrerSecteurSiBesoin(secteurId).catch(() => {});
   return { id };
 }
 
@@ -2231,10 +2315,11 @@ async function ajouterPassage({ secteurId, equipeId, equipeNom, adresse, statut,
 // recalculerTotauxSecteur (secteurs.js), qui sert de réparation.
 function contributionPassage(p) {
   const s = p && p.statut;
+  const sansReponse = sansReponseDefinitif(p);          // absent après 3 passages : compté comme traité, plus relancé
   return {
     totalCollecte:   s === STATUT_PASSAGE.DON ? Number(p.montant || 0) : 0,
-    nbFoyersVisites: (s === STATUT_PASSAGE.DON || s === STATUT_PASSAGE.OFFERT || s === STATUT_PASSAGE.REFUSE) ? 1 : 0,
-    nbFoyersAbsents: (s === STATUT_PASSAGE.ABSENT || s === STATUT_PASSAGE.RELANCE) ? 1 : 0,
+    nbFoyersVisites: (s === STATUT_PASSAGE.DON || s === STATUT_PASSAGE.OFFERT || s === STATUT_PASSAGE.REFUSE || sansReponse) ? 1 : 0,
+    nbFoyersAbsents: ((s === STATUT_PASSAGE.ABSENT || s === STATUT_PASSAGE.RELANCE) && !sansReponse) ? 1 : 0,
     nbCalendriers:   (s === STATUT_PASSAGE.DON || s === STATUT_PASSAGE.OFFERT) ? 1 : 0,
     nbFoyersTotal:   p ? 1 : 0
   };
@@ -2308,9 +2393,12 @@ async function verifierDoublonAdresse(secteurId, adresse) {
 // écrits dans le même lot atomique ; l'état précédent est lu dans le cache (déjà tenu à jour par les
 // écouteurs de l'équipier), sans attendre le serveur.
 async function modifierPassage(passageId, data) {
-  const { secteurId: secteurIdFourni, ...champs } = data;
+  const { secteurId: secteurIdFourni, ...demandes } = data;
   const avant = await fsGetRapide(COLLECTIONS.PASSAGES, passageId).catch(() => null);
   const secteurId = (avant && avant.secteurId) || secteurIdFourni;
+  // Au 3ᵉ passage sans réponse (voir sansReponseDefinitif), le foyer prend le statut « Sans réponse » et sort des relances :
+  // quelle que soit la fenêtre qui modifie le passage, un absent à ce stade ne peut plus être remis « à relancer ».
+  const champs = sansReponseDefinitif({ ...(avant || {}), ...demandes }) ? { ...demandes, statut: STATUT_PASSAGE.SANS_REPONSE, aRelancer: false } : demandes;
   if (!avant) {
     await fsUpdate(COLLECTIONS.PASSAGES, passageId, champs);
     if (secteurId) recalculerEnArrierePlan(secteurId);
@@ -2361,12 +2449,13 @@ async function statsGlobalesTournee() {
   const [passages, equipes, secteurs] = await Promise.all([
     fsGetAllOrg(COLLECTIONS.PASSAGES), fsGetAllOrg(COLLECTIONS.EQUIPES), fsGetAllOrg(COLLECTIONS.SECTEURS)
   ]);
-  let totalEspeces=0, totalCheques=0, totalCarte=0, nbDons=0, nbOfferts=0, nbRefus=0, nbAbsents=0, nbRelances=0;
+  let totalEspeces=0, totalCheques=0, totalCarte=0, nbDons=0, nbOfferts=0, nbRefus=0, nbAbsents=0, nbRelances=0, nbSansReponse=0;
   for (const p of passages) {
     if (p.statut==="don") { nbDons++; if(p.modePaiement==="especes") totalEspeces+=Number(p.montant||0); else if(p.modePaiement==="cheque") totalCheques+=Number(p.montant||0); else if(p.modePaiement==="carte") totalCarte+=Number(p.montant||0); }
     if (p.statut==="offert") nbOfferts++;
     if (p.statut==="refuse") nbRefus++;
-    if (p.statut==="absent") nbAbsents++;
+    if (p.statut==="absent" && !sansReponseDefinitif(p)) nbAbsents++;
+    if (sansReponseDefinitif(p)) nbSansReponse++;
     if (p.statut==="relance") nbRelances++;
   }
   const nbCalendriers = nbDons + nbOfferts;   // calendriers distribués au total
@@ -2402,7 +2491,23 @@ async function statsGlobalesTournee() {
   const nbSecteursTotal = secteurs.length;
   const avancement = nbSecteursTotal>0 ? Math.round((nbSecteursTermines/nbSecteursTotal)*100) : 0;
   const ecartsTotaux = ecartsTotauxSecteurs(secteurs, passages);
-  return { totalCollecte, totalEspeces, totalCheques, totalCarte, nbDons, nbOfferts, nbCalendriers, nbRefus, nbAbsents, nbRelances, nbPassages:passages.length - horsSect.length, horsSecteur, nbSecteursTermines, nbSecteursTotal, avancement, parEquipe, ecartsTotaux };
+  const aDemarrer = secteursADemarrer(secteurs, passages);
+  return { secteursADemarrer: aDemarrer, totalCollecte, totalEspeces, totalCheques, totalCarte, nbDons, nbOfferts, nbCalendriers, nbRefus, nbAbsents, nbRelances, nbSansReponse, nbPassages:passages.length - horsSect.length, horsSecteur, nbSecteursTermines, nbSecteursTotal, avancement, parEquipe, ecartsTotaux };
+}
+
+// ── Secteurs à passer « En cours » ───────────────────────────────
+// Secteurs encore « Affecté » alors que des passages y ont été saisis (le passage en cours se fait à la première saisie,
+// mais les saisies faites avant ce mécanisme, ou hors ligne, l'ont manqué). Rend [{ id, dateDebut }], la date étant celle
+// du premier passage. Les ventes hors secteur n'appartiennent à aucun secteur.
+function secteursADemarrer(secteurs, passages) {
+  const premier = new Map();                           // id secteur → date du premier passage ("" si inconnue)
+  for (const p of passages) {
+    if (!p.secteurId) continue;
+    const d = p.datePassage || "";
+    if (!premier.has(p.secteurId) || (d && (!premier.get(p.secteurId) || d < premier.get(p.secteurId)))) premier.set(p.secteurId, d);
+  }
+  return secteurs.filter(s => s.statut === "affecte" && premier.has(s.id))
+                 .map(s => ({ id: s.id, dateDebut: premier.get(s.id) || new Date().toISOString() }));
 }
 
 // ── Réconciliation des totaux de secteur ─────────────────────────
@@ -3192,6 +3297,7 @@ function resumeHistorique(entrees) {
     if (e.statut === "don")    return `${e.annee} : ${e.montant.toFixed(2).replace('.', ',')} €`;
     if (e.statut === "offert") return `${e.annee} : offert`;
     if (e.statut === "refuse") return `${e.annee} : refus`;
+    if (e.statut === "sans_reponse") return `${e.annee} : sans réponse`;
     return `${e.annee} : absent`;
   });
 }
@@ -3205,6 +3311,28 @@ const PALIERS = [
   { seuil:0,   icone:"🔰", label:"Débutant", couleur:"#6B7280" }
 ];
 function getPalier(pct) { return PALIERS.find(p=>pct>=p.seuil)||PALIERS[PALIERS.length-1]; }
+// Avancement d'une équipe, pour la barre et le palier : boîtes traitées (dons, offerts, refus) sur les boîtes de ses
+// secteurs ; un secteur clôturé compte pour toutes ses boîtes. Une équipe à un seul secteur avance ainsi avec sa tournée
+// (avec le seul « secteurs terminés », elle restait à 0 % puis sautait à 100 %). Plafonné à 99 % tant que tout n'est pas
+// traité, et jamais 0 % dès qu'une boîte est traitée. Secteurs sans boîtes connues (rues non renseignées) : à défaut, part
+// des secteurs terminés. Rend { pct, nbSecteurs, nbTermines, boitesTotal, boitesTraitees }.
+function avancementEquipe(equipeId, secteurs, nbBoites = nbBoitesReelles) {
+  const s = secteurs.filter(x => x.equipeId === equipeId);
+  const nbTermines = s.filter(x => x.statut === "termine").length;
+  let boitesTotal = 0, boitesTraitees = 0;
+  for (const x of s) {
+    const tot = Math.max(0, Number(nbBoites(x)) || 0);
+    boitesTotal += tot;
+    boitesTraitees += x.statut === "termine" ? tot : Math.min(Math.max(0, Number(x.nbFoyersVisites) || 0), tot);
+  }
+  let pct;
+  if (!s.length) pct = 0;
+  else if (boitesTotal <= 0) pct = Math.round((nbTermines / s.length) * 100);
+  else if (boitesTraitees >= boitesTotal) pct = 100;
+  else pct = boitesTraitees > 0 ? Math.min(99, Math.max(1, Math.round((boitesTraitees / boitesTotal) * 100))) : 0;
+  return { pct, nbSecteurs: s.length, nbTermines, boitesTotal, boitesTraitees };
+}
+// Part des secteurs de l'équipe réellement clôturés (badge « Mission accomplie »)
 function pourcentCompletionEquipe(equipeId, secteurs) {
   const s = secteurs.filter(s=>s.equipeId===equipeId);
   if (!s.length) return 0;
@@ -3339,6 +3467,7 @@ async function genererBilanPDF({ stats, secteurs, passages, logoBase64 = null, o
     ["Absents / a relancer", `${stats.nbAbsents} / ${stats.nbRelances}`],
     ["Secteurs termines", `${stats.nbSecteursTermines} / ${stats.nbSecteursTotal} (${stats.avancement}%)`]
   ];
+  if (stats.nbSansReponse) cles.push(["Sans reponse (3 passages)", String(stats.nbSansReponse)]);
   if (config.objectif) {
     const pctObj = Math.round((stats.totalCollecte / config.objectif) * 100);
     cles.push(["Objectif", `${fmtEuro(config.objectif)} (${pctObj}% atteint)`]);
@@ -3901,6 +4030,116 @@ function nbFoyersSecteur(secteur) {
   return n;
 }
 
+// ── Regroupements d'adresses (« Même boîte que… ») ──────────────────────────────
+// Numéros normalisés de la base d'adresses par index de rue : Map(index → Set), calculée une fois par commune.
+const _numerosNormalises = new WeakMap();
+function numerosNormalises(data) {
+  let m = _numerosNormalises.get(data);
+  if (!m) {
+    m = new Map();
+    for (const p of data.p) { if (!m.has(p[1])) m.set(p[1], new Set()); m.get(p[1]).add(normRueG(p[0])); }
+    _numerosNormalises.set(data, m);
+  }
+  return m;
+}
+
+// Une adresse « 12 Rue des Soupirs » compte-t-elle comme boîte dans ce secteur ? Oui si son numéro figure dans la
+// base d'adresses pour une rue du secteur (dans la limite des numéros autorisés par la ligne [..] du secteur), ou
+// s'il a été ajouté à la main. Même règle que nbFoyersSecteur + les compléments : sert à ne retrancher d'un
+// regroupement que les adresses réellement comptées dans le secteur.
+function adresseComptee(secteur, adresse) {
+  const m = String(adresse || "").trim().match(/^(\S+)\s+(.+)$/);
+  if (!secteur || !secteur.commune || !m) return false;
+  const nNum = normRueG(m[1]), nRue = normRueG(m[2]);
+  if ((secteur.ruesComplements?.[nRue] || []).some(x => normRueG(x) === nNum)) return true;   // numéro ajouté à la main
+  const data = donneesCommune(secteur.commune);
+  if (!data) return false;
+  const idx = indicesRue(data, nRue);
+  const nums = numerosNormalises(data);
+  if (!idx.some(i => nums.get(i)?.has(nNum))) return false;                                    // pas dans la base
+  if (!secteur.rues || secteur.rues.length === 0) return !estCommuneAlias(secteur.commune);   // sans rues : toute la commune
+  let autorises = null;                                  // null = la rue n'est pas dans le secteur
+  for (const entree of secteur.rues) {
+    const { rue, numeros } = parseRueEntry(entree);
+    if (!indicesRue(data, normRueG(rue)).some(i => idx.includes(i))) continue;
+    if (numeros === null) return true;
+    autorises = [...(autorises || []), ...numeros.map(normRueG)];
+  }
+  return !!autorises && autorises.includes(nNum);
+}
+
+// Rues de la commune dont le nom ressemble à la saisie (quelques lettres suffisent) : d'abord celles qui
+// contiennent tous les mots saisis, à défaut les rues proches (faute de frappe). Rend [{ rue, nb }] où `nb` est
+// le nombre d'adresses de la base ; les noms sont ceux des grilles (nom de la rue de référence).
+function suggererRues(commune, saisie, limite = 8) {
+  const data = commune ? donneesCommune(commune) : null;
+  const mots = String(saisie || "").split(/\s+/).map(normRueG).filter(Boolean);
+  if (!data || !mots.length) return [];
+  const nb = {};
+  data.p.forEach(p => { nb[p[1]] = (nb[p[1]] || 0) + 1; });
+  const rues = Object.keys(nb).map(Number).map(i => ({ rue: data.r[i], nb: nb[i], norm: normRueG(data.r[i]) }));
+  const contient = rues.filter(r => mots.every(w => r.norm.includes(w)))
+    .sort((a, b) => (a.norm.startsWith(mots[0]) ? 0 : 1) - (b.norm.startsWith(mots[0]) ? 0 : 1) || a.rue.localeCompare(b.rue, "fr", { numeric: true }));
+  if (contient.length) return contient.slice(0, limite).map(({ rue, nb: n }) => ({ rue, nb: n }));
+  const motsSaisis = coeurRue(saisie).split(" ").filter(Boolean), normSaisi = mots.join("");
+  return rues
+    .map(r => ({ rue: r.rue, nb: r.nb, score: scoreRue(motsSaisis, coeurRue(r.rue).split(" ").filter(Boolean), normSaisi, r.norm) }))
+    .filter(r => r.score > 0.5)
+    .sort((a, b) => b.score - a.score || b.nb - a.nb)
+    .slice(0, limite).map(({ rue, nb: n }) => ({ rue, nb: n }));
+}
+
+// Plan d'un regroupement d'adresses (une seule boîte aux lettres) : rend { idSecteur: nouvelles fusions } pour
+// les seuls secteurs dont les fusions changent. Fonction pure ; l'écriture est dans secteurs.js.
+// - le secteur d'origine garde la fusion complète { principale, secondaires } ;
+// - une adresse comptée dans un AUTRE secteur de la même commune y est reprise par une fusion « miroir »
+//   ({ principale, secondaires, miroir:true }) : elle n'y est plus comptée ni proposée aux équipiers, la boîte
+//   n'existe ainsi qu'une fois et n'est visitée que par une équipe ;
+// - les adresses regroupées sont retirées de toute autre fusion des secteurs de la commune.
+function planifierFusion(secteurs, origineId, principale, secondaires) {
+  const origine = secteurs.find(s => s.id === origineId);
+  if (!origine) throw new Error("Secteur introuvable");
+  const base = cleBaseCommune(origine.commune);
+  const voisins = secteurs.filter(s => s.id === origineId || cleBaseCommune(s.commune) === base);
+  const vues = new Set([normRueG(principale)]);
+  const autres = [];
+  for (const a of secondaires || []) {
+    const c = normRueG(a);
+    if (c && !vues.has(c)) { vues.add(c); autres.push(a); }
+  }
+  const chezVoisin = new Map();                        // id d'un autre secteur → adresses qu'il compte
+  for (const a of autres) {
+    if (adresseComptee(origine, a)) continue;
+    const proprietaire = voisins.find(s => s.id !== origineId && adresseComptee(s, a));
+    if (proprietaire) chezVoisin.set(proprietaire.id, [...(chezVoisin.get(proprietaire.id) || []), a]);
+  }
+  const resultat = {};
+  for (const s of voisins) {
+    const fusions = (s.fusions || [])
+      .filter(f => !vues.has(normRueG(f.principale)))
+      .map(f => ({ ...f, secondaires: (f.secondaires || []).filter(x => !vues.has(normRueG(x))) }))
+      .filter(f => f.secondaires.length > 0);
+    if (autres.length && s.id === origineId) fusions.push({ principale, secondaires: autres });
+    else if (chezVoisin.has(s.id)) fusions.push({ principale, secondaires: chezVoisin.get(s.id), miroir: true });
+    if (JSON.stringify(fusions) !== JSON.stringify(s.fusions || [])) resultat[s.id] = fusions;
+  }
+  return resultat;
+}
+
+// Plan de l'annulation d'un regroupement : retire la fusion de cette adresse principale dans le secteur d'origine
+// et ses miroirs dans les autres secteurs de la commune. Même forme de résultat que planifierFusion.
+function planifierAnnulationFusion(secteurs, origineId, principale) {
+  const origine = secteurs.find(s => s.id === origineId);
+  if (!origine) throw new Error("Secteur introuvable");
+  const base = cleBaseCommune(origine.commune), cle = normRueG(principale);
+  const resultat = {};
+  for (const s of secteurs.filter(x => x.id === origineId || cleBaseCommune(x.commune) === base)) {
+    const fusions = (s.fusions || []).filter(f => normRueG(f.principale) !== cle);
+    if (fusions.length !== (s.fusions || []).length) resultat[s.id] = fusions;
+  }
+  return resultat;
+}
+
 // Clé de la base d'adresses d'une commune (résout les communes déléguées) : deux communes
 // de même clé partagent les mêmes adresses.
 function cleBaseCommune(commune) {
@@ -4458,6 +4697,7 @@ function resumer(p) {
   else if (p.statut === "offert") bouts.push("offert");
   else if (p.statut === "refuse") bouts.push("refus");
   else if (p.statut === "absent" || p.statut === "relance") bouts.push("absent");
+  else if (p.statut === "sans_reponse") bouts.push("sans réponse");
   if (p.modePaiement) bouts.push(p.modePaiement);
   return bouts.join(" · ");
 }
@@ -4595,21 +4835,18 @@ function ja(value) {
   return h(JSON.stringify(String(value ?? "")));
 }
 
-// Nombre réel de boîtes aux lettres d'un secteur : adresses de la base pour ses
-// rues, plus les numéros ajoutés à la main, moins les adresses fusionnées
-// (comptées une seule fois) et les adresses marquées inhabitées.
-function nbBoitesReelles(secteur) {
-  if (!secteur) return 0;
-  let n = nbFoyersSecteur(secteur);
-  n += Object.values(secteur.ruesComplements || {}).reduce((t, arr) => t + (arr || []).length, 0);
-  n -= adressesSecondaires(secteur).length;
-  n -= (secteur.inhabitees || []).length;
-  return Math.max(0, n);
-}
 // Rues du secteur absentes de la base d'adresses : saisies, mais non comptées.
 function nbRuesHorsBase(secteur) {
   const saisies = (secteur?.rues || []).length;
   return Math.max(0, saisies - ruesDuSecteur(secteur).length);
+}
+
+// Texte sous la barre d'avancement d'une équipe : « 62% des boîtes traitées · 1/3 secteurs terminés » (voir avancementEquipe)
+function libelleAvancement(av) {
+  const n = av.nbSecteurs, pl = n > 1 ? "s" : "";
+  return av.boitesTotal > 0
+    ? `${av.pct}% des boîtes traitées · ${av.nbTermines}/${n} secteur${pl} terminé${pl}`
+    : `${av.pct}% des secteurs terminés`;
 }
 
 function formatMontant(val) {
@@ -5214,6 +5451,10 @@ function parseCSV(text) {
 // Incrémenter le numéro mineur (x.Y) à chaque changement notable, le majeur
 // pour une refonte importante.
 const CHANGELOG = [
+  { version: "1.21", date: "2026-11-25", texte: "Un foyer encore absent au 3ème passage prend désormais son propre statut « Sans réponse » (gris) au lieu de rester « Absent ». Il est toujours compté comme traité et n'est plus relancé ; on le reconnaît dans la liste des passages, dans la grille de la rue (numéro gris, avec sa légende), dans les statistiques, le bilan de l'équipe et le PDF. Le compteur « traités / boîtes restantes » de la page d'un secteur tient aussi compte de cette règle." },
+  { version: "1.20", date: "2026-11-25", texte: "Foyers absents : au 3ème passage, un foyer encore absent est désormais compté comme traité (boîtes traitées et restantes, avancement de l'équipe, totaux du secteur) et retiré de la liste des relances. Il garde le statut « Absent » dans les passages. Avant le 3ème passage, rien ne change : un foyer absent reste à revoir et n'est pas compté comme traité. La fenêtre de relance prévient au 3ème passage." },
+  { version: "1.19", date: "2026-11-25", texte: "Progression des équipes : la barre et le palier (🔰 🥉 🥈 🥇 🏆) se calculent désormais sur les boîtes traitées (dons, offerts, refus) par rapport aux boîtes des secteurs de l'équipe, et non plus sur le nombre de secteurs clôturés. Une équipe qui n'a qu'un secteur avance donc avec sa tournée, au lieu de rester à 0 % puis de passer d'un coup à 100 %. Un secteur clôturé compte pour toutes ses boîtes, et la barre n'atteint 100 % que lorsque tout est traité. Les badges 🏁 Mission accomplie et 🔥 Série de 3 restent liés à la clôture des secteurs. Par ailleurs, un secteur passe maintenant automatiquement « En cours » à la première saisie (il restait « Affecté » jusqu'à sa clôture)." },
+  { version: "1.18", date: "2026-11-25", texte: "« Même boîte que… » : les adresses regroupées se choisissent désormais dans une liste au lieu d'être tapées (la rue est proposée dès les premières lettres, les fautes de frappe sont tolérées, puis on touche les numéros), ce qui évite les fautes de nom de rue. Une maison d'angle dont les numéros sont dans deux rues de deux secteurs différents est regroupée dans les deux secteurs : elle n'est comptée et visitée qu'une fois. Enfin, le nombre de boîtes d'un secteur ne retranche plus que les adresses regroupées qui s'y trouvent réellement (une adresse d'un autre secteur ou mal écrite faisait perdre une boîte de trop)." },
   { version: "1.17", date: "2026-11-17", texte: "Côté équipier : un lien « Nouveautés » en bas de l'accueil permet de relire ce qui a changé, sans repasser par l'écran de connexion. Côté admin : la page Équipes affiche la dernière saisie de chaque équipe et le nombre de saisies du jour (bouton « Actualiser ») ; la carte du tableau de bord propose d'exporter en CSV les rues et numéros qu'aucun secteur ne couvre, avec la ligne à coller dans « Rues / zones » ; l'import CSV des secteurs signale, avant d'écrire quoi que ce soit, les rues inconnues de la base d'adresses (avec la rue la plus proche) et les doublons." },
   { version: "1.16", date: "2026-11-16", texte: "Saisie plus fiable avec un réseau faible ou absent : l'écran n'attend plus la confirmation du serveur pour valider un passage (fini le bouton bloqué sur « … » et les doublons en retapant). Le passage est gardé sur l'appareil et envoyé dès que le réseau revient ; la pastille indique « ⏳ N » saisies en attente d'envoi, et une alerte prévient si le serveur en refuse une. Les totaux de chaque secteur sont désormais mis à jour de façon atomique, sans risque d'erreur quand deux équipiers saisissent en même temps, et le tableau de bord corrige tout seul un éventuel écart." },
   { version: "1.15", date: "2026-11-16", texte: "Côté équipier : sous l'objectif d'un secteur (« 🎯 Objectif du secteur X / N calendriers »), un compteur séparé « 🧭 + N hors secteur » indique les calendriers vendus hors secteur par l'équipe. Ils ne sont pas comptés dans l'objectif du secteur, puisqu'ils n'appartiennent à aucun secteur." },
@@ -5499,6 +5740,14 @@ async function renderDashboard() {
         .finally(() => { APP._reconcilEnCours = false; });
     }
 
+    // Secteurs encore « Affecté » alors que des passages y ont été saisis : passés « En cours » (voir secteursADemarrer)
+    if (stats.secteursADemarrer?.length && !APP._demarrageEnCours && Date.now() - (APP._demarrageT || 0) > 60000) {
+      APP._demarrageEnCours = true; APP._demarrageT = Date.now();
+      demarrerSecteurs(stats.secteursADemarrer)
+        .catch(e => console.warn("Passage en cours des secteurs :", e?.message || e))
+        .finally(() => { APP._demarrageEnCours = false; });
+    }
+
     // Détection de nouveaux badges débloqués
     if (APP._badgesCache) {
       detecterNouveauxBadges(APP._badgesCache, badgesParEquipe).forEach(({ equipeId, badge }) => {
@@ -5540,7 +5789,7 @@ async function renderDashboard() {
         <div class="stat-card">
           <div class="stat-value">${stats.nbPassages}</div>
           <div class="stat-label">Foyers visités</div>
-          <div class="stat-sub">🔁 ${stats.nbAbsents} absents${stats.horsSecteur?.nbCalendriers ? ` | 🧭 ${stats.horsSecteur.nbCalendriers} hors secteur (${formatMontant(stats.horsSecteur.montant)})` : ''}</div>
+          <div class="stat-sub">🔁 ${stats.nbAbsents} absents${stats.nbSansReponse ? ` | 🔕 ${stats.nbSansReponse} sans réponse` : ''}${stats.horsSecteur?.nbCalendriers ? ` | 🧭 ${stats.horsSecteur.nbCalendriers} hors secteur (${formatMontant(stats.horsSecteur.montant)})` : ''}</div>
         </div>
       </div>
 
@@ -5577,7 +5826,7 @@ async function renderDashboard() {
         </div>
         <div class="equipes-ranking-grid">
           ${stats.parEquipe.map((eq, i) => {
-            const pct = pourcentCompletionEquipe(eq.id, secteursActuels);
+            const av = avancementEquipe(eq.id, secteursActuels), pct = av.pct;
             const palier = getPalier(pct);
             const badges = badgesParEquipe[eq.id] || [];
             return `
@@ -5585,13 +5834,13 @@ async function renderDashboard() {
               <div class="ranking-card-top">
                 <span class="ranking-pos">#${i+1}</span>
                 <span class="ranking-nom">${h(eq.nom)}</span>
-                <span class="ranking-palier" title="${palier.label} — ${pct}% terminé">${palier.icone}</span>
+                <span class="ranking-palier" title="${palier.label} — ${libelleAvancement(av)}">${palier.icone}</span>
               </div>
               <div class="ranking-montant">${formatMontant(eq.montant)}</div>
               <div class="ranking-bar-wrap">
                 <div class="ranking-bar" style="width:${stats.totalCollecte > 0 ? Math.round(eq.montant/stats.totalCollecte*100) : 0}%"></div>
               </div>
-              <div class="ranking-sub">${eq.nbPassages} passage(s) · ${pct}% terminé</div>
+              <div class="ranking-sub">${eq.nbPassages} passage(s) · ${pct}% ${av.boitesTotal > 0 ? "des boîtes traitées" : "terminé"}</div>
               ${badges.length > 0 ? `<div class="ranking-badges">${badges.map(b => `<span title="${b.nom} — ${b.description}">${b.icone}</span>`).join('')}</div>` : ''}
             </div>
           `;}).join('')}
@@ -6828,6 +7077,8 @@ window.traiterRelance = async (passageId, secteurId) => {
   const p = passages.find(x => x.id === passageId);
   if (!p) { toast("Passage introuvable", "error"); return; }
 
+  // 3ᵉ passage (NB_PASSAGES_MAX) : un foyer encore absent est compté comme traité et n'est plus relancé
+  const dernierPassage = (p.nbPassages || 1) + 1 >= NB_PASSAGES_MAX;
   const modal = document.getElementById("modal-relance");
   modal.innerHTML = `
     <div class="modal-inner">
@@ -6853,9 +7104,11 @@ window.traiterRelance = async (passageId, secteurId) => {
       </div>
 
       <div id="rl-absent" class="absent-details">
-        <label class="checkbox-label">
+        ${dernierPassage
+          ? `<p class="rl-dernier">🔔 ${libellePassage((p.nbPassages || 1) + 1)} : si le foyer est encore absent, il sera compté comme traité et retiré des relances.</p>`
+          : `<label class="checkbox-label">
           <input type="checkbox" id="rl-encore" checked> Garder dans la liste des relances
-        </label>
+        </label>`}
       </div>
 
       <label class="label">Note</label>
@@ -6878,7 +7131,7 @@ window.traiterRelance = async (passageId, secteurId) => {
       const st = window._rlStatut;
       const montant = parseFloat(document.getElementById("rl-montant")?.value || "0");
       const note = document.getElementById("rl-note").value.trim();
-      const encore = document.getElementById("rl-encore")?.checked;
+      const encore = !!document.getElementById("rl-encore")?.checked;   // absente au 3ᵉ passage : pas de case, donc faux
 
       if (st === "don" && (!montant || montant <= 0)) {
         toast("Saisis le montant", "error"); setLoading(btn, false); return;
@@ -6897,7 +7150,9 @@ window.traiterRelance = async (passageId, secteurId) => {
       tracer(ACTIONS.MODIFICATION, { avant: p, apres: { adresse: p.adresse, statut: st, montant: st === "don" ? Number(montant) : 0 },
                                      contexte: "relance", auteur: auteurCourant() });
       toast(st === "don" ? `Don de ${formatMontant(montant)} enregistré ✅`
-            : st === "refuse" ? "Refus enregistré" : "Relance mise à jour", "success");
+            : st === "refuse" ? "Refus enregistré"
+            : (st === "absent" && dernierPassage) ? `${libellePassage((p.nbPassages || 1) + 1)} sans réponse : foyer compté comme traité`
+            : "Relance mise à jour", "success");
       document.getElementById("modal-relance")?.classList.add("hidden");
       // Rafraîchir la bonne vue selon le contexte
       if (document.getElementById("relances-list")) {
@@ -7295,7 +7550,7 @@ async function renderStatistiques() {
       parSecteur[s.id] = {
         nom: s.nom, commune: s.commune,
         boites: nbBoitesReelles(s),
-        dons: 0, offerts: 0, refus: 0, absents: 0, montant: 0
+        dons: 0, offerts: 0, refus: 0, absents: 0, sansReponse: 0, montant: 0
       };
     }
     // Répartition horaire et par montant
@@ -7308,7 +7563,8 @@ async function renderStatistiques() {
         if (p.statut === "don")    { d.dons++;    d.montant += Number(p.montant || 0); }
         if (p.statut === "offert")   d.offerts++;
         if (p.statut === "refuse")   d.refus++;
-        if (p.statut === "absent" || p.statut === "relance") d.absents++;
+        if (p.statut === "absent" || p.statut === "relance" || p.statut === "sans_reponse") d.absents++;   // une absence, même sans réponse définitive
+        if (sansReponseDefinitif(p)) d.sansReponse++;
       }
       // Créneau horaire
       if (p.datePassage) {
@@ -7336,7 +7592,7 @@ async function renderStatistiques() {
           tauxRefus: visites > 0 ? (d.refus / visites) * 100 : 0,
           tauxAbsence: total > 0 ? (d.absents / total) * 100 : 0,
           donMoyen: d.dons > 0 ? d.montant / d.dons : 0,
-          avancement: d.boites > 0 ? (visites / d.boites) * 100 : null
+          avancement: d.boites > 0 ? ((visites + d.sansReponse) / d.boites) * 100 : null    // un foyer sans réponse après 3 passages est traité
         };
       })
       .sort((a, b) => b.montant - a.montant);
@@ -8281,9 +8537,9 @@ function renderTerrainSecteurs(secteurs) {
       <div id="terrain-hors-secteur" class="terrain-hs"></div>`;
     return;
   }
-  const nbTotal = secteurs.length;
-  const nbTermines = secteurs.filter(s => s.statut === "termine").length;
-  const pct = Math.round((nbTermines / nbTotal) * 100);
+  // Avancement = boîtes traitées / boîtes des secteurs de l'équipe (un secteur clôturé compte pour toutes ses boîtes)
+  const av = avancementEquipe(APP.equipeId, secteurs);
+  const { pct, nbTermines, nbSecteurs: nbTotal } = av;
   const palier = getPalier(pct);
   const couleurBar = pct === 100 ? "#EAB308" : pct >= 75 ? "#F59E0B" : pct >= 50 ? "#9CA3AF" : pct >= 25 ? "#B45309" : "#EF4444";
   content.innerHTML = `
@@ -8295,7 +8551,7 @@ function renderTerrainSecteurs(secteurs) {
       <div class="terrain-progress-bar">
         <div class="terrain-progress-fill" style="width:${pct}%;background:${couleurBar};"></div>
       </div>
-      <div style="font-size:.78rem;color:var(--ardoise-mid);margin-top:6px;">${nbTermines} / ${nbTotal} secteur(s) terminé(s)</div>
+      <div style="font-size:.78rem;color:var(--ardoise-mid);margin-top:6px;">${av.boitesTotal > 0 ? `${av.boitesTraitees} / ${av.boitesTotal} boîtes traitées · ` : ""}${nbTermines} / ${nbTotal} secteur(s) terminé(s)</div>
     </div>
     <div id="terrain-relances"></div>
     ${geolocDisponible() && secteurs.length > 1 ? `
@@ -8768,6 +9024,8 @@ window.corrigerPassage = async (passageId, secteurId, estRelance = false) => {
   }
 
   const heure = heureLocale(p.datePassage);
+  // « Sans réponse » (3 passages) se corrige comme un absent : le bouton Absent est sélectionné, et il reprend ce statut à l'enregistrement
+  const statutAffiche = p.statut === 'sans_reponse' ? 'absent' : p.statut;
   modal.innerHTML = `
     <div class="modal-inner">
       <h2>Corriger le passage</h2>
@@ -8789,7 +9047,7 @@ window.corrigerPassage = async (passageId, secteurId, estRelance = false) => {
         <button class="statut-btn statut-btn--don ${p.statut === 'don' ? 'statut-btn--selected' : ''}" data-cp-statut="don" onclick="cpSelectStatut('don')"><span class="statut-btn-icon">💰</span><span>Don</span></button>
         <button class="statut-btn statut-btn--offert ${p.statut === 'offert' ? 'statut-btn--selected' : ''}" data-cp-statut="offert" onclick="cpSelectStatut('offert')"><span class="statut-btn-icon">🎁</span><span>Offert</span></button>
         <button class="statut-btn statut-btn--refuse ${p.statut === 'refuse' ? 'statut-btn--selected' : ''}" data-cp-statut="refuse" onclick="cpSelectStatut('refuse')"><span class="statut-btn-icon">🚫</span><span>Refus</span></button>
-        <button class="statut-btn statut-btn--absent ${(p.statut === 'absent' || p.statut === 'relance') ? 'statut-btn--selected' : ''}" data-cp-statut="absent" onclick="cpSelectStatut('absent')"><span class="statut-btn-icon">🔔</span><span>Absent</span></button>
+        <button class="statut-btn statut-btn--absent ${(statutAffiche === 'absent' || statutAffiche === 'relance') ? 'statut-btn--selected' : ''}" data-cp-statut="absent" onclick="cpSelectStatut('absent')"><span class="statut-btn-icon">🔔</span><span>Absent</span></button>
       </div>
 
       <div id="cp-don-details" class="don-details ${p.statut === 'don' ? '' : 'hidden'}">
@@ -8804,10 +9062,12 @@ window.corrigerPassage = async (passageId, secteurId, estRelance = false) => {
         <input id="cp-donateur" class="input" value="${h(p.nomDonateur || '')}" placeholder="Optionnel">
       </div>
 
-      <div id="cp-absent-details" class="absent-details ${(p.statut === 'absent' || p.statut === 'relance') ? '' : 'hidden'}">
-        <label class="checkbox-label">
+      <div id="cp-absent-details" class="absent-details ${(statutAffiche === 'absent' || statutAffiche === 'relance') ? '' : 'hidden'}">
+        ${(estRelance ? (p.nbPassages || 1) + 1 : (p.nbPassages || 1)) >= NB_PASSAGES_MAX
+          ? `<p class="rl-dernier">🔔 ${NB_PASSAGES_MAX} passages sans réponse : le foyer est compté comme traité et n'est plus relancé.</p>`
+          : `<label class="checkbox-label">
           <input type="checkbox" id="cp-relance" ${p.aRelancer ? 'checked' : ''}> À relancer
-        </label>
+        </label>`}
       </div>
 
       <label class="label">Note</label>
@@ -8823,7 +9083,7 @@ window.corrigerPassage = async (passageId, secteurId, estRelance = false) => {
   modal.classList.remove("hidden");
 
   // État local de la correction
-  window._cpStatut = (p.statut === 'relance') ? 'absent' : p.statut;
+  window._cpStatut = (statutAffiche === 'relance') ? 'absent' : statutAffiche;
   window._cpMode   = p.modePaiement || 'especes';
 
   document.getElementById("cp-save")?.addEventListener("click", async () => {
@@ -8960,9 +9220,9 @@ function majStatsTerrain(secteur, passages) {
   const totalBoites = nbBoitesReelles(secteur);
   const aujourdhui = dateLocaleISO();
 
-  // Traités = dons + refus (les absents restent « à faire »)
-  const traites  = passages.filter(p => p.statut === "don" || p.statut === "offert" || p.statut === "refuse").length;
-  const absents  = passages.filter(p => p.statut === "absent" || p.statut === "relance").length;
+  // Traités = dons, offerts, refus et foyers sans réponse après 3 passages (les autres absents restent « à faire »)
+  const traites  = passages.filter(p => p.statut === "don" || p.statut === "offert" || p.statut === "refuse" || sansReponseDefinitif(p)).length;
+  const absents  = passages.filter(p => (p.statut === "absent" || p.statut === "relance") && !sansReponseDefinitif(p)).length;
   const restantes = totalBoites > 0 ? Math.max(0, totalBoites - traites) : null;
 
   // Totaux du jour (toutes équipes sur ce secteur)
@@ -9102,7 +9362,7 @@ window.afficherMonBilan = async () => {
     const dons     = passages.filter(p => p.statut === "don");
     const offerts  = passages.filter(p => p.statut === "offert");
     const refus    = passages.filter(p => p.statut === "refuse");
-    const absents  = passages.filter(p => p.statut === "absent" || p.statut === "relance");
+    const absents  = passages.filter(p => p.statut === "absent" || p.statut === "relance" || p.statut === "sans_reponse");
     const especes  = dons.filter(p => p.modePaiement === "especes").reduce((s,p) => s + Number(p.montant||0), 0);
     const cheques  = dons.filter(p => p.modePaiement === "cheque").reduce((s,p) => s + Number(p.montant||0), 0);
     const cartes   = dons.filter(p => p.modePaiement === "carte").reduce((s,p) => s + Number(p.montant||0), 0);
@@ -9119,7 +9379,7 @@ window.afficherMonBilan = async () => {
       if (p.statut === "don")    { d.dons++;    d.montant += Number(p.montant||0); }
       if (p.statut === "offert") d.offerts++;
       if (p.statut === "refuse") d.refus++;
-      if (p.statut === "absent" || p.statut === "relance") d.absents++;
+      if (p.statut === "absent" || p.statut === "relance" || p.statut === "sans_reponse") d.absents++;
       if (p.secteurId && secteurMap[p.secteurId]) d.secteurs.add(secteurMap[p.secteurId]);
     }
     const jours = Object.entries(parJour).sort((a,b) => b[0].localeCompare(a[0]));
@@ -9248,6 +9508,7 @@ const COULEURS_STATUT_NUM = {
   offert:  { bg: "#2563EB", label: "Offert" },
   refuse:  { bg: "#EF4444", label: "Refus" },
   absent:  { bg: "#EAB308", label: "Absent" },
+  sans_reponse: { bg: "#6B7280", label: "Sans réponse" },
   relance: { bg: "#F97316", label: "À relancer" }
 };
 
@@ -9572,7 +9833,7 @@ window.saisirNumero = async (numero, rue) => {
   modal.innerHTML = `
     <div class="modal-inner mn-modal">
       <h2>${h(adresse)}</h2>
-      ${existant ? `<p class="mn-existant">Déjà enregistré : <strong>${STATUT_PASSAGE_LABEL[existant.statut]}</strong>${existant.statut==='don'?` (${formatMontant(existant.montant)})`:''}</p>` : ''}
+      ${existant ? `<p class="mn-existant">Déjà enregistré : <strong>${STATUT_PASSAGE_LABEL[existant.statut]}</strong>${existant.statut==='don'?` (${formatMontant(existant.montant)})`:''}${sansReponseDefinitif(existant) ? ` — compté comme traité après ${NB_PASSAGES_MAX} passages` : ''}</p>` : ''}
       ${fusion ? `<p class="mn-fusion">🔗 Regroupe : ${h([fusion.principale, ...(fusion.secondaires||[])].join(' + '))}
         <button class="mn-lien" onclick="mnAnnulerFusion(${ja(fusion.principale)})">séparer</button></p>` : ''}
       ${inhabitee ? `<p class="mn-inhab">🏚️ Marquée inhabitée — hors décompte
@@ -9666,31 +9927,149 @@ window.mnInhabitee = async (valeur) => {
   } catch(e) { toast("Erreur : " + e.message, "error"); }
 };
 
-// Fusionne l'adresse courante avec d'autres (même boîte aux lettres)
-window.mnFusionner = async () => {
+// Regroupe l'adresse courante avec d'autres (même boîte aux lettres). Les adresses se CHOISISSENT dans une liste au
+// lieu d'être tapées : la rue est proposée dès les premières lettres (fautes de frappe tolérées), puis on touche les
+// numéros de la base d'adresses. Une adresse peut être dans une rue d'un autre secteur (maison d'angle) : elle est
+// alors regroupée aussi dans ce secteur (voir planifierFusion, geoloc.js).
+window.mnFusionner = () => {
   const ctx = window._mnCtx;
   if (!ctx) return;
+  const secteur = ctx.secteur;
+  let modal = document.getElementById("modal-fusion");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "modal-fusion"; modal.className = "modal hidden";
+    document.body.appendChild(modal);
+  }
+  const choisies = [];                 // adresses choisies : « 2 Rue des Soupirs »
+  let rueActive = null;                // rue dont on affiche les numéros
+  let saisie = "";                     // texte de la recherche de rue
+  let voisins = [secteur];             // secteurs de la commune, complétés en arrière-plan (pour situer les adresses)
 
-  const v = prompt(
-    `Regrouper avec « ${ctx.adresse} »\n\n` +
-    `Saisis les autres adresses qui partagent la même boîte aux lettres.\n` +
-    `Une par ligne ou séparées par des virgules.\n\n` +
-    `Exemples :\n` +
-    `  13 Rue du Moulin\n` +
-    `  2 Rue des Soupirs\n\n` +
-    `Ces adresses disparaîtront des grilles (regroupement définitif, modifiable).`
-  );
-  if (!v || !v.trim()) return;
+  const cle = normAdr;
+  const ruesDe = new Map();            // id secteur → noms de rues normalisés (mémoïsé)
+  const ruesDuVoisin = (v) => {
+    if (!ruesDe.has(v.id)) {
+      ruesDe.set(v.id, new Set([
+        ...ruesDuSecteur(v).map(r => cle(r.rue)),
+        ...(v.rues || []).map(e => cle(String(e).replace(/\s*\[[^\]]*\]\s*$/, "")))
+      ]));
+    }
+    return ruesDe.get(v.id);
+  };
+  const autreSecteur = (adresse) => voisins.find(v => v.id !== secteur.id && adresseComptee(v, adresse)) || null;
+  const etiquetteRue = (rue) => {
+    const k = cle(rue);
+    if (ruesDuVoisin(secteur).has(k)) return `<span class="fu-tag fu-tag--ici">ce secteur</span>`;
+    const autres = voisins.filter(v => v.id !== secteur.id && ruesDuVoisin(v).has(k)).map(v => v.nom);
+    return autres.length
+      ? `<span class="fu-tag fu-tag--autre">${h(autres.slice(0, 2).join(", "))}</span>`
+      : `<span class="fu-tag fu-tag--aucun">aucun secteur</span>`;
+  };
+  const ordreNumeros = (a, b) => {
+    const na = parseInt(a), nb = parseInt(b);
+    if (isNaN(na) && isNaN(nb)) return String(a).localeCompare(String(b));
+    if (isNaN(na)) return 1;
+    if (isNaN(nb)) return -1;
+    return na - nb || String(a).localeCompare(String(b));
+  };
 
-  const secondaires = v.split(/[,\n]/).map(x => x.trim()).filter(Boolean);
-  if (secondaires.length === 0) return;
+  // Rues proposées : celles du secteur tant que rien n'est tapé, sinon les rues qui ressemblent à la saisie
+  const htmlPropositions = () => {
+    let propositions = [];
+    const sectRues = ruesTerrain(secteur);
+    if (!saisie.trim()) {
+      propositions = sectRues.map(r => r.rue);
+    } else {
+      const q = cle(saisie);
+      propositions = suggererRues(secteur.commune, saisie, 8).map(r => r.rue);
+      for (const r of sectRues) if (r.horsBase && cle(r.rue).includes(q) && !propositions.includes(r.rue)) propositions.push(r.rue);
+    }
+    return `${saisie.trim() ? "" : `<div class="fu-rues-titre">Rues de ce secteur</div>`}
+      ${propositions.length ? propositions.map(r => `<button type="button" class="fu-rue" data-fu-rue="${h(r)}">${h(r)} ${etiquetteRue(r)}</button>`).join("")
+        : `<p class="fu-note">Aucune rue ne ressemble à « ${h(saisie)} ». Essaie un autre mot ou une autre orthographe.</p>`}`;
+  };
 
-  try {
-    await fusionnerAdresses(ctx.secteurId, ctx.adresse, secondaires);
-    document.getElementById("modal-num")?.classList.add("hidden");
-    toast(`${secondaires.length + 1} adresses regroupées ✅`, "success");
-    rafraichirModeRue();
-  } catch(e) { toast("Erreur : " + e.message, "error"); }
+  const dessiner = () => {
+    const principale = cle(ctx.adresse);
+    // Pastilles des adresses choisies
+    const pastilles = choisies.map((a, i) => {
+      const autre = autreSecteur(a);
+      return `<span class="fu-chip">${h(a)}${autre ? ` <em>· secteur ${h(autre.nom)}</em>` : ""}<button type="button" data-fu-retirer="${i}" aria-label="Retirer ${h(a)}">✕</button></span>`;
+    }).join("");
+    const voisines = [...new Set(choisies.map(autreSecteur).filter(Boolean).map(v => v.nom))];
+    // Numéros de la rue choisie (base d'adresses + numéros ajoutés à la main dans ce secteur)
+    let numeros = [];
+    if (rueActive) {
+      try { numeros = numerosDeRue(secteur.commune, rueActive); } catch (e) { /* rue hors base */ }
+      numeros = [...new Set([...numeros, ...lireComplements(secteur, rueActive)])].sort(ordreNumeros);
+    }
+    modal.innerHTML = `
+      <div class="modal-inner fu-modal">
+        <h2>🔗 Même boîte que « ${h(ctx.adresse)} »</h2>
+        <p class="fu-aide">Cherche la rue, puis touche les numéros qui partagent cette boîte aux lettres. Ces adresses disparaîtront des grilles (regroupement modifiable : « séparer »).</p>
+        <div class="fu-choisies">${pastilles || `<span class="fu-vide">Aucune adresse choisie pour l'instant.</span>`}</div>
+        ${voisines.length ? `<p class="fu-note">ℹ️ Une adresse choisie est dans le secteur ${h(voisines.join(", "))} : elle y sera regroupée aussi (retirée du décompte et des grilles), la boîte ne sera visitée que depuis ici.</p>` : ""}
+        ${rueActive ? `
+          <div class="fu-rue-active"><strong>${h(rueActive)}</strong> ${etiquetteRue(rueActive)}
+            <button type="button" class="mn-lien" data-fu-changer>changer de rue</button></div>
+          ${numeros.length ? `<div class="fu-numeros">${numeros.map(n => {
+            const adr = `${n} ${rueActive}`, on = choisies.some(c => cle(c) === cle(adr)), moi = cle(adr) === principale;
+            const autre = autreSecteur(adr);
+            return `<button type="button" class="fu-num${on ? " fu-num--on" : ""}${autre ? " fu-num--autre" : ""}" data-fu-num="${h(n)}" ${moi ? "disabled" : ""}
+                      title="${moi ? "Adresse de départ" : autre ? `Secteur ${h(autre.nom)}` : ""}">${h(n)}</button>`;
+          }).join("")}</div>
+          <p class="fu-note">Un numéro manque ? Ferme cette fenêtre et ajoute-le avec « Ajouter un numéro ou un nom ».</p>`
+          : `<p class="fu-note">Aucun numéro connu pour cette rue : ajoute-les d'abord avec « Ajouter un numéro ou un nom ».</p>`}
+        ` : `
+          <input id="fu-rue" class="input" placeholder="🔍 Rue : quelques lettres suffisent" autocomplete="off" value="${h(saisie)}">
+          <div id="fu-rues" class="fu-rues">${htmlPropositions()}</div>`}
+        <div class="modal-actions">
+          <button type="button" id="fu-valider" class="btn btn--primary" ${choisies.length ? "" : "disabled"} data-fu-valider>${choisies.length ? `Regrouper ${choisies.length + 1} adresses` : "Regrouper"}</button>
+          <button type="button" class="btn btn--ghost" data-fu-fermer>Annuler</button>
+        </div>
+      </div>`;
+  };
+
+  // Pendant la frappe, seule la liste des rues est redessinée : le champ garde son focus (et le clavier du téléphone)
+  modal.oninput = (e) => {
+    if (e.target.id !== "fu-rue") return;
+    saisie = e.target.value;
+    const zone = document.getElementById("fu-rues");
+    if (zone) zone.innerHTML = htmlPropositions();
+  };
+  modal.onclick = async (e) => {
+    const t = e.target.closest("button");
+    if (!t) return;
+    if (t.dataset.fuRue !== undefined) { rueActive = t.dataset.fuRue; dessiner(); return; }
+    if (t.dataset.fuChanger !== undefined) { rueActive = null; dessiner(); return; }
+    if (t.dataset.fuNum !== undefined) {
+      const adr = `${t.dataset.fuNum} ${rueActive}`;
+      const i = choisies.findIndex(c => cle(c) === cle(adr));
+      if (i >= 0) choisies.splice(i, 1); else choisies.push(adr);
+      dessiner(); return;
+    }
+    if (t.dataset.fuRetirer !== undefined) { choisies.splice(Number(t.dataset.fuRetirer), 1); dessiner(); return; }
+    if (t.dataset.fuFermer !== undefined) { modal.classList.add("hidden"); modal.onclick = modal.oninput = null; return; }
+    if (t.dataset.fuValider !== undefined && choisies.length) {
+      setLoading(t, true);
+      try {
+        await fusionnerAdresses(ctx.secteurId, ctx.adresse, choisies);
+        modal.classList.add("hidden"); modal.onclick = modal.oninput = null;
+        document.getElementById("modal-num")?.classList.add("hidden");
+        toast(`${choisies.length + 1} adresses regroupées ✅`, "success");
+        rafraichirModeRue();
+      } catch (err) {
+        setLoading(t, false);
+        toast("Erreur : " + err.message, "error");
+      }
+    }
+  };
+
+  modal.classList.remove("hidden");
+  dessiner();
+  // Les autres secteurs de la commune servent à situer les adresses : lus en arrière-plan, sans retarder la fenêtre
+  lireSecteursVoisins(secteur).then(liste => { voisins = liste; if (!modal.classList.contains("hidden")) dessiner(); }).catch(() => {});
 };
 
 // Annule un regroupement
@@ -9913,7 +10292,7 @@ async function renderClassement() {
         <h2>Toutes les équipes</h2>
         <div class="equipes-ranking-grid">
           ${stats.parEquipe.map((eq, i) => {
-            const pct = pourcentCompletionEquipe(eq.id, secteurs);
+            const av = avancementEquipe(eq.id, secteurs), pct = av.pct;
             const palier = getPalier(pct);
             const badges = badgesParEquipe[eq.id] || [];
             return `<div class="ranking-card">
@@ -9921,11 +10300,11 @@ async function renderClassement() {
                 <span class="ranking-pos">#${i+1}</span>
                 <div class="avatar-initiales avatar-initiales--sm" style="background:${couleurEq(eq)}">${h(initialesEquipe(eq.nom))}</div>
                 <span class="ranking-nom">${h(eq.nom)}</span>
-                <span class="ranking-palier" title="${palier.label}">${palier.icone}</span>
+                <span class="ranking-palier" title="${palier.label} — ${libelleAvancement(av)}">${palier.icone}</span>
               </div>
               <div class="ranking-montant">${formatMontant(eq.montant)}</div>
               <div class="ranking-bar-wrap"><div class="ranking-bar" style="width:${pct}%"></div></div>
-              <div class="ranking-sub">${pct}% des secteurs terminés</div>
+              <div class="ranking-sub">${libelleAvancement(av)}</div>
               ${badges.length > 0
                 ? `<div class="ranking-badges">${badges.map(b => `<span title="${b.nom} — ${b.description}">${b.icone}</span>`).join('')}</div>`
                 : `<div class="ranking-badges ranking-badges--empty">Aucun badge pour l'instant</div>`}
@@ -9955,7 +10334,7 @@ async function renderClassement() {
 function renderPodiumPlace(eq, place, secteurs, couleur) {
   const hauteurs = { 1:"podium-place--1", 2:"podium-place--2", 3:"podium-place--3" };
   const medailles = { 1:"🥇", 2:"🥈", 3:"🥉" };
-  const pct = pourcentCompletionEquipe(eq.id, secteurs);
+  const pct = avancementEquipe(eq.id, secteurs).pct;
   return `<div class="podium-place ${hauteurs[place]}">
     <div class="podium-medaille">${medailles[place]}</div>
     <div class="avatar-initiales" style="background:${couleur};margin-bottom:var(--sp-2)">${h(initialesEquipe(eq.nom))}</div>

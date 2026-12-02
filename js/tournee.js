@@ -1,9 +1,9 @@
 // tournee.js — Logique métier tournée calendriers
 import { COLLECTIONS, ORGANISATION_ACTUELLE, fsAdd, fsSet, fsUpdate, fsDelete, fsLot, fsGet, fsGetRapide, fsGetAll, fsGetAllOrg, fsQuery, fsQueryRapide, fsListen, fsListenOrg, organisationCourante, increment, isOnline, where, serverTimestamp } from "./firebase.js";
-import { recalculerTotauxSecteur } from "./secteurs.js";
+import { recalculerTotauxSecteur, demarrerSecteurSiBesoin, sansReponseDefinitif, STATUT_SANS_REPONSE } from "./secteurs.js";
 
-export const STATUT_PASSAGE = { DON:"don", OFFERT:"offert", REFUSE:"refuse", ABSENT:"absent", RELANCE:"relance" };
-export const STATUT_PASSAGE_LABEL = { don:"Don collecté", offert:"Calendrier offert", refuse:"A refusé", absent:"Absent", relance:"À relancer" };
+export const STATUT_PASSAGE = { DON:"don", OFFERT:"offert", REFUSE:"refuse", ABSENT:"absent", RELANCE:"relance", SANS_REPONSE:STATUT_SANS_REPONSE };
+export const STATUT_PASSAGE_LABEL = { don:"Don collecté", offert:"Calendrier offert", refuse:"A refusé", absent:"Absent", relance:"À relancer", sans_reponse:"Sans réponse" };
 export const MODE_PAIEMENT = { ESPECES:"especes", CHEQUE:"cheque", CARTE:"carte" };
 
 export async function creerEquipe({ nom, membres=[], pin, organisationId=ORGANISATION_ACTUELLE }) {
@@ -108,6 +108,8 @@ export async function ajouterPassage({ secteurId, equipeId, equipeNom, adresse, 
   const id = lot.ajouter(COLLECTIONS.PASSAGES, donnees);
   lot.modifier(COLLECTIONS.SECTEURS, secteurId, incrementsTotaux(null, donnees));
   await lot.valider();
+  // Premier passage d'un secteur « Affecté » : il passe « En cours » (sans attendre, sans jamais faire échouer la saisie)
+  demarrerSecteurSiBesoin(secteurId).catch(() => {});
   return { id };
 }
 
@@ -117,10 +119,11 @@ export async function ajouterPassage({ secteurId, equipeId, equipeNom, adresse, 
 // recalculerTotauxSecteur (secteurs.js), qui sert de réparation.
 export function contributionPassage(p) {
   const s = p && p.statut;
+  const sansReponse = sansReponseDefinitif(p);          // absent après 3 passages : compté comme traité, plus relancé
   return {
     totalCollecte:   s === STATUT_PASSAGE.DON ? Number(p.montant || 0) : 0,
-    nbFoyersVisites: (s === STATUT_PASSAGE.DON || s === STATUT_PASSAGE.OFFERT || s === STATUT_PASSAGE.REFUSE) ? 1 : 0,
-    nbFoyersAbsents: (s === STATUT_PASSAGE.ABSENT || s === STATUT_PASSAGE.RELANCE) ? 1 : 0,
+    nbFoyersVisites: (s === STATUT_PASSAGE.DON || s === STATUT_PASSAGE.OFFERT || s === STATUT_PASSAGE.REFUSE || sansReponse) ? 1 : 0,
+    nbFoyersAbsents: ((s === STATUT_PASSAGE.ABSENT || s === STATUT_PASSAGE.RELANCE) && !sansReponse) ? 1 : 0,
     nbCalendriers:   (s === STATUT_PASSAGE.DON || s === STATUT_PASSAGE.OFFERT) ? 1 : 0,
     nbFoyersTotal:   p ? 1 : 0
   };
@@ -194,9 +197,12 @@ export async function verifierDoublonAdresse(secteurId, adresse) {
 // écrits dans le même lot atomique ; l'état précédent est lu dans le cache (déjà tenu à jour par les
 // écouteurs de l'équipier), sans attendre le serveur.
 export async function modifierPassage(passageId, data) {
-  const { secteurId: secteurIdFourni, ...champs } = data;
+  const { secteurId: secteurIdFourni, ...demandes } = data;
   const avant = await fsGetRapide(COLLECTIONS.PASSAGES, passageId).catch(() => null);
   const secteurId = (avant && avant.secteurId) || secteurIdFourni;
+  // Au 3ᵉ passage sans réponse (voir sansReponseDefinitif), le foyer prend le statut « Sans réponse » et sort des relances :
+  // quelle que soit la fenêtre qui modifie le passage, un absent à ce stade ne peut plus être remis « à relancer ».
+  const champs = sansReponseDefinitif({ ...(avant || {}), ...demandes }) ? { ...demandes, statut: STATUT_PASSAGE.SANS_REPONSE, aRelancer: false } : demandes;
   if (!avant) {
     await fsUpdate(COLLECTIONS.PASSAGES, passageId, champs);
     if (secteurId) recalculerEnArrierePlan(secteurId);
@@ -247,12 +253,13 @@ export async function statsGlobalesTournee() {
   const [passages, equipes, secteurs] = await Promise.all([
     fsGetAllOrg(COLLECTIONS.PASSAGES), fsGetAllOrg(COLLECTIONS.EQUIPES), fsGetAllOrg(COLLECTIONS.SECTEURS)
   ]);
-  let totalEspeces=0, totalCheques=0, totalCarte=0, nbDons=0, nbOfferts=0, nbRefus=0, nbAbsents=0, nbRelances=0;
+  let totalEspeces=0, totalCheques=0, totalCarte=0, nbDons=0, nbOfferts=0, nbRefus=0, nbAbsents=0, nbRelances=0, nbSansReponse=0;
   for (const p of passages) {
     if (p.statut==="don") { nbDons++; if(p.modePaiement==="especes") totalEspeces+=Number(p.montant||0); else if(p.modePaiement==="cheque") totalCheques+=Number(p.montant||0); else if(p.modePaiement==="carte") totalCarte+=Number(p.montant||0); }
     if (p.statut==="offert") nbOfferts++;
     if (p.statut==="refuse") nbRefus++;
-    if (p.statut==="absent") nbAbsents++;
+    if (p.statut==="absent" && !sansReponseDefinitif(p)) nbAbsents++;
+    if (sansReponseDefinitif(p)) nbSansReponse++;
     if (p.statut==="relance") nbRelances++;
   }
   const nbCalendriers = nbDons + nbOfferts;   // calendriers distribués au total
@@ -288,7 +295,23 @@ export async function statsGlobalesTournee() {
   const nbSecteursTotal = secteurs.length;
   const avancement = nbSecteursTotal>0 ? Math.round((nbSecteursTermines/nbSecteursTotal)*100) : 0;
   const ecartsTotaux = ecartsTotauxSecteurs(secteurs, passages);
-  return { totalCollecte, totalEspeces, totalCheques, totalCarte, nbDons, nbOfferts, nbCalendriers, nbRefus, nbAbsents, nbRelances, nbPassages:passages.length - horsSect.length, horsSecteur, nbSecteursTermines, nbSecteursTotal, avancement, parEquipe, ecartsTotaux };
+  const aDemarrer = secteursADemarrer(secteurs, passages);
+  return { secteursADemarrer: aDemarrer, totalCollecte, totalEspeces, totalCheques, totalCarte, nbDons, nbOfferts, nbCalendriers, nbRefus, nbAbsents, nbRelances, nbSansReponse, nbPassages:passages.length - horsSect.length, horsSecteur, nbSecteursTermines, nbSecteursTotal, avancement, parEquipe, ecartsTotaux };
+}
+
+// ── Secteurs à passer « En cours » ───────────────────────────────
+// Secteurs encore « Affecté » alors que des passages y ont été saisis (le passage en cours se fait à la première saisie,
+// mais les saisies faites avant ce mécanisme, ou hors ligne, l'ont manqué). Rend [{ id, dateDebut }], la date étant celle
+// du premier passage. Les ventes hors secteur n'appartiennent à aucun secteur.
+export function secteursADemarrer(secteurs, passages) {
+  const premier = new Map();                           // id secteur → date du premier passage ("" si inconnue)
+  for (const p of passages) {
+    if (!p.secteurId) continue;
+    const d = p.datePassage || "";
+    if (!premier.has(p.secteurId) || (d && (!premier.get(p.secteurId) || d < premier.get(p.secteurId)))) premier.set(p.secteurId, d);
+  }
+  return secteurs.filter(s => s.statut === "affecte" && premier.has(s.id))
+                 .map(s => ({ id: s.id, dateDebut: premier.get(s.id) || new Date().toISOString() }));
 }
 
 // ── Réconciliation des totaux de secteur ─────────────────────────
