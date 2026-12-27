@@ -1619,6 +1619,13 @@ body {
 .fu-num--on { background: var(--vert); border-color: var(--vert); color: #fff; }
 .fu-num--autre { border-style: dashed; border-color: var(--orange); }
 .fu-num:disabled { opacity: .45; cursor: not-allowed; }
+
+/* Légende des points de la carte (couleur = saisie de l'équipier) */
+.map-legend--points { align-items: center; margin-top: var(--sp-2); }
+.map-legend--points strong { color: var(--ardoise); font-size: .8rem; }
+.map-legend i.legend-rond { border-radius: 50%; }
+.map-legend i.legend-rond--secteur { background: conic-gradient(#E50410 0 33%, #2563EB 0 66%, #16A34A 0); opacity: .75; }
+.map-legend--terrain { margin: 0 16px 16px; gap: var(--sp-2) var(--sp-3); font-size: .74rem; }
 </style>
 </head>
 <body>
@@ -2917,17 +2924,57 @@ async function initCarte(containerId, options={}) {
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution:'© OpenStreetMap contributors', maxZoom:19 }).addTo(map);
   return map;
 }
+// ── Couleur d'un point d'adresse selon ce que l'équipier a saisi ──
+// Même palette que la grille des numéros de l'équipier (saisie rapide par rue) : une adresse a la même couleur
+// dans la grille et sur la carte. Pas encore visitée = couleur du secteur ; inhabitée = gris clair.
+const COULEURS_STATUT_NUM = {
+  don:     { bg: "#16A34A", label: "Don" },
+  offert:  { bg: "#2563EB", label: "Offert" },
+  refuse:  { bg: "#EF4444", label: "Refus" },
+  absent:  { bg: "#EAB308", label: "Absent" },
+  sans_reponse: { bg: "#6B7280", label: "Sans réponse" },
+  relance: { bg: "#F97316", label: "À relancer" }
+};
+const COULEUR_INHABITEE = "#E5E7EB";
+function styleEtat(statut, couleurSecteur) {
+  const c = COULEURS_STATUT_NUM[statut];
+  if (c) return { fillColor: c.bg, color: "#1F2937", weight: 1.2, fillOpacity: 1, facteur: 1.35 };
+  if (statut === "inhabitee") return { fillColor: COULEUR_INHABITEE, color: "#9CA3AF", weight: 1, fillOpacity: 0.9, facteur: 0.9 };
+  return { fillColor: couleurSecteur, color: "#FFFFFF", weight: 1, fillOpacity: 0.8, facteur: 1 };
+}
+function libelleEtat(statut) {
+  return COULEURS_STATUT_NUM[statut]?.label || (statut === "inhabitee" ? "Inhabitée" : "Pas encore visitée");
+}
+// Applique l'état d'une adresse à son point (couleur, contour, taille). `rayon` : rayon de base au zoom courant.
+function appliquerEtat(m, etat, rayon) {
+  const st = styleEtat(etat.statut, m._couleurSecteur);
+  m._etat = etat; m._facteur = st.facteur;
+  m.setStyle({ color: st.color, weight: st.weight, fillColor: st.fillColor, fillOpacity: st.fillOpacity });
+  m.setRadius(rayon * st.facteur);
+}
+// Contenu de la fenêtre d'un point : adresse, état, et pour un passage saisi le montant et l'équipe.
+function popupAdresse(m, entete = "") {
+  const a = m._adresse, etat = m._etat || { statut: null }, p = etat.passage;
+  const c = COULEURS_STATUT_NUM[etat.statut]?.bg || (etat.statut === "inhabitee" ? "#9CA3AF" : m._couleurSecteur);
+  let detail = "";
+  if (p && etat.statut === "don") detail = ` · ${Number(p.montant || 0).toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+  if (p && p.equipeNom) detail += `<br><span style="color:#666">👥 ${esc(p.equipeNom)}</span>`;
+  return `<div style="font-family:Inter,sans-serif;min-width:160px;"><strong>${esc(a.numero)} ${esc(a.rue)}</strong><br>`
+    + `<span style="color:${esc(c)};font-weight:600">● ${esc(libelleEtat(etat.statut))}</span>${detail}`
+    + (entete ? `<hr style="border:0;border-top:1px solid #E5E7EB;margin:8px 0">${entete}` : "") + `</div>`;
+}
+
 // Taille des points d'adresse selon le zoom : trop gros de loin, ils fusionnent en taches
 // de couleur ; de près, ils doivent rester faciles à toucher.
 const rayonPoint = z => z <= 9 ? 1.8 : z === 10 ? 2.4 : z === 11 ? 3.2 : z === 12 ? 3.8 : 4.5;
 function ajusterRayonPoints(map) {
   const r = rayonPoint(map.getZoom());
-  (map._pointsAdresses || []).forEach(m => m.setRadius(m._sansSecteur ? r * 0.85 : r));
+  (map._pointsAdresses || []).forEach(m => m.setRadius(r * (m._facteur || 1)));
 }
 // En dessous de ce zoom, les adresses d'une commune ne se distinguent plus à l'écran.
 const ZOOM_MIN_VUE_INITIALE = 11;
 
-async function afficherSecteursSurCarte(map, secteurs, equipes=[]) {
+async function afficherSecteursSurCarte(map, secteurs, equipes=[], passages=[], { conserverVue=false } = {}) {
   const layers=[], bounds=[], points=[];
   const rendu = L.canvas({ padding: 0.5 }); // des centaines d'adresses : rendu canvas
   const rayon0 = rayonPoint(map.getZoom());
@@ -2971,7 +3018,7 @@ async function afficherSecteursSurCarte(map, secteurs, equipes=[]) {
     for (const a of sansSecteur) {
       const m = L.circleMarker([a.lat, a.lon], { renderer: rendu, radius: rayon0 * 0.85, color: "#FFFFFF", weight: 0.8, fillColor: "#9CA3AF", fillOpacity: 0.85 })
         .bindPopup(`<strong>${esc(a.numero)} ${esc(a.rue)}</strong><br><span style="color:#666">Aucun secteur</span>`);
-      m._sansSecteur = true; points.push(m);
+      m._sansSecteur = true; m._facteur = 0.85; points.push(m);
       if (!parCommune.has(a.commune)) parCommune.set(a.commune, []);
       parCommune.get(a.commune).push(m);
     }
@@ -2986,11 +3033,30 @@ async function afficherSecteursSurCarte(map, secteurs, equipes=[]) {
     .filter(s => !POLYGONES_SECTEURS[s.nom] && !(nbParCommune[baseDe(s)] > 1) && COMMUNES_INSEE[s.commune] && pointsSecteur(s).length === 0)
     .map(s => COMMUNES_INSEE[s.commune]))].map(code => fetchContourCommune(code)));
 
+  // Passages indexés par adresse : un par secteur, et un par commune (base d'adresses) pour retrouver la
+  // principale d'un regroupement « Même boîte que… » qui se trouve dans un autre secteur de la commune.
+  const secteurParId = new Map(secteurs.map(s => [s.id, s]));
+  const passagesDuSecteur = new Map(), passagesDeLaBase = new Map();
+  for (const p of passages || []) {
+    const s = p && !p.horsSecteur && p.secteurId ? secteurParId.get(p.secteurId) : null;
+    if (!s) continue;
+    if (!passagesDuSecteur.has(s.id)) passagesDuSecteur.set(s.id, []);
+    passagesDuSecteur.get(s.id).push(p);
+    if (!passagesDeLaBase.has(baseDe(s))) passagesDeLaBase.set(baseDe(s), []);
+    passagesDeLaBase.get(baseDe(s)).push(p);
+  }
+  const indexBases = new Map();
+  const indexDeLaBase = base => {
+    if (!indexBases.has(base)) indexBases.set(base, indexerPassages(base, passagesDeLaBase.get(base)));
+    return indexBases.get(base);
+  };
+
   for (const secteur of secteurs) {
     const codeInsee = COMMUNES_INSEE[secteur.commune];
     const communeDecoupee = nbParCommune[baseDe(secteur)] > 1;
-    // Un point par adresse du secteur (rien pour un secteur à polygone précalculé ou sans rues)
-    const pointsAdresses = POLYGONES_SECTEURS[secteur.nom] ? [] : pointsSecteur(secteur);
+    // Une adresse par point du secteur (rien pour un secteur à polygone précalculé ou sans rues)
+    const adressesDuSecteur = POLYGONES_SECTEURS[secteur.nom] ? [] : adressesSecteur(secteur);
+    const pointsAdresses = adressesDuSecteur.map(a => [a.lon, a.lat]);
 
     let geojson = null;
     // 1. Polygone précalculé (partition Voronoï, sans chevauchement) — instantané
@@ -3030,8 +3096,15 @@ async function afficherSecteursSurCarte(map, secteurs, equipes=[]) {
     const popupHtml = `<div style="font-family:Inter,sans-serif;min-width:160px;"><strong>${esc(secteur.nom)}</strong><br><span style="color:#666">${esc(secteur.commune)}</span><br>👥 ${esc(secteur.equipNom||'Non affecté')}<br><strong style="color:#16A34A">${Number(secteur.totalCollecte||0).toLocaleString('fr-FR')} €</strong></div>`;
     if (layer) { layer.bindPopup(popupHtml); layer.addTo(map); layers.push(layer); }
     if (pointsAdresses.length) {
-      const marqueurs = pointsAdresses.map(([lon, lat]) =>
-        L.circleMarker([lat, lon], { renderer: rendu, radius: rayon0, color: "#FFFFFF", weight: 1, fillColor: couleur, fillOpacity: 0.95 }).bindPopup(popupHtml));
+      // Un point par adresse, coloré selon ce que l'équipier y a saisi (don, refus, absent…) ; sans saisie,
+      // il garde la couleur du secteur. La fenêtre du point (adresse + état) se construit à l'ouverture.
+      const etats = etatsAdresses(secteur, adressesDuSecteur, indexerPassages(secteur.commune, passagesDuSecteur.get(secteur.id)), indexDeLaBase(baseDe(secteur)));
+      const marqueurs = adressesDuSecteur.map((a, i) => {
+        const m = L.circleMarker([a.lat, a.lon], { renderer: rendu, radius: rayon0 });
+        m._adresse = a; m._couleurSecteur = couleur;
+        appliquerEtat(m, etats[i], rayon0);
+        return m.bindPopup(() => popupAdresse(m, popupHtml));
+      });
       points.push(...marqueurs);
       const groupe = L.layerGroup(marqueurs);
       groupe.addTo(map); layers.push(groupe);
@@ -3039,7 +3112,8 @@ async function afficherSecteursSurCarte(map, secteurs, equipes=[]) {
     const b = layer ? layer.getBounds() : L.latLngBounds(pointsAdresses.map(([lon, lat]) => [lat, lon]));
     if (b.isValid()) bounds.push(b);
   }
-  if (bounds.length>0) {
+  // `conserverVue` : redessin après une saisie, la vue de l'administrateur (zoom, position) ne bouge pas.
+  if (bounds.length>0 && !conserverVue) {
     let ab=bounds[0]; bounds.forEach(b=>{ab=ab.extend(b);});
     map.fitBounds(ab,{padding:[20,20], animate:false});
     // Emprise trop large (un contour communal ou un secteur éloigné) : la vue d'ensemble serait
@@ -3054,7 +3128,22 @@ async function afficherSecteursSurCarte(map, secteurs, equipes=[]) {
   ajusterRayonPoints(map);
   return layers;
 }
-async function afficherSecteurUnique(map, secteur) {
+// Recolore les points de la carte d'un secteur (afficherSecteurUnique) d'après les passages saisis. Appelée à chaque
+// changement de la liste des passages : seuls les points dont l'état change sont redessinés. Sans effet tant que la
+// carte n'est pas prête (afficherSecteurUnique utilise alors les passages les plus récents).
+function majPointsSecteurUnique(map, secteur, passages) {
+  const pts = map && map._pointsSecteurUnique;
+  if (!pts || !pts.length) return;
+  const index = indexerPassages(secteur.commune, passages);
+  const etats = etatsAdresses(secteur, pts.map(m => m._adresse), index, index);
+  const rayon = 3.5;
+  pts.forEach((m, i) => {
+    const e = etats[i];
+    if (m._etat && m._etat.statut === e.statut && m._etat.passage?.id === e.passage?.id && m._etat.passage?.montant === e.passage?.montant) return;
+    appliquerEtat(m, e, rayon);
+  });
+}
+async function afficherSecteurUnique(map, secteur, passages=[]) {
   const couleur = secteur.couleur || "#E50410";
 
   // 1. Polygone précalculé du secteur (ancien découpage de Pacy/Ménilles/Saint-Aquilin)
@@ -3067,15 +3156,22 @@ async function afficherSecteurUnique(map, secteur) {
   //    d'elles et un point par adresse. Contrairement au contour communal, cela ne
   //    surligne pas toute la commune quand elle est découpée en plusieurs secteurs.
   if (!geojson) {
-    const pts = pointsSecteur(secteur);
-    if (pts.length >= 3) {
+    const adresses = adressesSecteur(secteur);
+    if (adresses.length >= 3) {
       const groupe = L.featureGroup();
       const zone = await zoneDepuisAdresses(secteur);
       if (zone) L.geoJSON(zone, { style: { color: couleur, weight: 2, fillColor: couleur, fillOpacity: 0.12 } }).addTo(groupe);
       const rendu = L.canvas({ padding: 0.5 });
-      pts.forEach(([lon, lat]) => L.circleMarker([lat, lon], {
-        renderer: rendu, radius: 3.5, color: "#FFFFFF", weight: 1, fillColor: couleur, fillOpacity: 0.95
-      }).addTo(groupe));
+      // Un point par adresse, coloré selon ce que l'équipe y a saisi ; sans saisie il garde la couleur du secteur.
+      const index = indexerPassages(secteur.commune, passages);
+      const etats = etatsAdresses(secteur, adresses, index, index);
+      map._pointsSecteurUnique = adresses.map((a, i) => {
+        const m = L.circleMarker([a.lat, a.lon], { renderer: rendu, radius: 3.5 });
+        m._adresse = a; m._couleurSecteur = couleur;
+        appliquerEtat(m, etats[i], 3.5);
+        m.bindPopup(() => popupAdresse(m)).addTo(groupe);
+        return m;
+      });
       groupe.addTo(map);
       const b = groupe.getBounds();
       if (b.isValid()) map.fitBounds(b, { padding: [25, 25] });
@@ -4247,8 +4343,10 @@ function ruesSansSecteur(secteurs) {
   }).sort((a, b) => a.commune.localeCompare(b.commune, "fr") || a.rue.localeCompare(b.rue, "fr", { numeric: true }));
 }
 
-// Points GPS [lon, lat] de toutes les adresses d'un secteur (rues et numéros autorisés)
-function pointsSecteur(secteur) {
+// Adresses de la base d'adresses couvertes par un secteur (rues et numéros autorisés) :
+// [{ lon, lat, numero, rue, cle }]. `cle` identifie l'adresse (numéro + rue, rues jumelles confondues) :
+// c'est elle qui relie un point de la carte au passage saisi par l'équipier (voir cleAdresse).
+function adressesSecteur(secteur) {
   if (!secteur || !secteur.commune || !secteur.rues || secteur.rues.length === 0) return [];
   const data = donneesCommune(secteur.commune);
   if (!data) return [];
@@ -4262,13 +4360,78 @@ function pointsSecteur(secteur) {
     }
   }
 
-  const points = [];
+  const adresses = [];
   for (const p of data.p) {
     if (!(p[1] in filtre)) continue;
     const autorises = filtre[p[1]];
-    if (autorises === null || autorises.includes(normRueG(p[0]))) points.push([p[3], p[2]]);
+    if (autorises === null || autorises.includes(normRueG(p[0]))) {
+      adresses.push({ lon: p[3], lat: p[2], numero: p[0], rue: data.r[p[1]], cle: `${normRueG(p[0])}|${data.groupe[p[1]]}` });
+    }
   }
-  return points;
+  return adresses;
+}
+
+// Points GPS [lon, lat] de toutes les adresses d'un secteur (rues et numéros autorisés)
+function pointsSecteur(secteur) {
+  return adressesSecteur(secteur).map(a => [a.lon, a.lat]);
+}
+
+// ── Couleur des points de la carte : état de chaque adresse d'après les saisies des équipiers ──
+// Clé d'une adresse saisie (« 12 Rue des Soupirs ») dans une commune : la même que celle de adressesSecteur,
+// quelle que soit la casse, les accents, la ponctuation ou le nom jumeau de la rue. null si la rue est inconnue de la base.
+const _groupesRue = new WeakMap();
+function cleAdresse(commune, adresse) {
+  const m = String(adresse || "").trim().match(/^(\S+)\s+(.+)$/);
+  const data = m && commune ? donneesCommune(commune) : null;
+  if (!data) return null;
+  const nRue = normRueG(m[2]);
+  let groupes = _groupesRue.get(data);
+  if (!groupes) { groupes = new Map(); _groupesRue.set(data, groupes); }
+  if (!groupes.has(nRue)) { const idx = indicesRue(data, nRue); groupes.set(nRue, idx.length ? data.groupe[idx[0]] : -1); }
+  const g = groupes.get(nRue);
+  return g === -1 ? null : `${normRueG(m[1])}|${g}`;
+}
+
+// Passages d'une commune indexés par adresse (clé de cleAdresse). Plusieurs passages pour une même adresse (cas
+// anormal : le formulaire l'évite) : le plus récent l'emporte. Les ventes hors secteur n'ont pas de point : ignorées.
+function indexerPassages(commune, passages) {
+  const index = new Map();
+  for (const p of passages || []) {
+    if (!p || p.horsSecteur) continue;
+    const cle = cleAdresse(commune, p.adresse);
+    if (!cle) continue;
+    const prec = index.get(cle);
+    if (!prec || String(p.datePassage || "") >= String(prec.datePassage || "")) index.set(cle, p);
+  }
+  return index;
+}
+
+// État de chaque adresse de `adresses` (résultat de adressesSecteur), dans le même ordre :
+//   { statut: "don" | "offert" | "refuse" | "absent" | "relance" | "sans_reponse", passage }  adresse saisie par l'équipier
+//   { statut: "inhabitee" }                                                                  adresse marquée inhabitée
+//   { statut: null }                                                                         pas encore visitée
+// Une adresse regroupée (« Même boîte que… ») prend l'état de son adresse principale : c'est la même boîte aux lettres,
+// même quand la principale est dans un autre secteur de la commune (regroupement miroir). `indexSecteur` = passages de ce
+// secteur, `indexBase` = passages de tous les secteurs de la commune (indexerPassages). Une adresse inhabitée n'a pas
+// d'état de visite : comme dans la grille de saisie, elle prime sur un éventuel passage.
+function etatsAdresses(secteur, adresses, indexSecteur, indexBase = indexSecteur) {
+  const commune = secteur && secteur.commune;
+  const inhabitees = new Set((secteur?.inhabitees || []).map(a => cleAdresse(commune, a)).filter(Boolean));
+  const principaleDe = new Map();                       // clé d'une adresse secondaire → clé de sa principale
+  for (const f of secteur?.fusions || []) {
+    const kp = cleAdresse(commune, f.principale);
+    if (!kp) continue;
+    for (const s of f.secondaires || []) { const ks = cleAdresse(commune, s); if (ks && ks !== kp) principaleDe.set(ks, kp); }
+  }
+  return adresses.map(a => {
+    if (inhabitees.has(a.cle)) return { statut: "inhabitee" };
+    let p = indexSecteur.get(a.cle);
+    if (!p && principaleDe.has(a.cle)) {
+      const kp = principaleDe.get(a.cle);
+      p = indexSecteur.get(kp) || indexBase.get(kp);
+    }
+    return p ? { statut: p.statut || null, passage: p } : { statut: null };
+  });
 }
 
 // ── Diagnostic des rues saisies dans un secteur (formulaire « Modifier le secteur ») ──
@@ -5504,6 +5667,7 @@ function parseCSV(text) {
 // Incrémenter le numéro mineur (x.Y) à chaque changement notable, le majeur
 // pour une refonte importante.
 const CHANGELOG = [
+  { version: "1.23", date: "2026-12-27", texte: "Cartes : les points d'adresse changent de couleur selon ce que l'équipier a saisi. Vert = don, bleu = offert, rouge = refus, jaune = absent, orange = à relancer, gris foncé = sans réponse, gris clair = inhabitée ; une adresse pas encore visitée garde la couleur de son secteur. C'est la même palette que la grille des numéros. Côté équipier, la mini carte du secteur se met à jour dès qu'un passage est enregistré ; côté Amicale, la carte du tableau de bord se met à jour à chaque saisie sans recadrer la vue, et toucher un point affiche l'adresse, son état, le montant et l'équipe. Une adresse regroupée (« Même boîte que… ») prend la couleur de son adresse principale. Une légende des couleurs est ajoutée sous chaque carte." },
   { version: "1.22", admin: true, date: "2026-12-02", texte: "Page Configuration : la nouvelle carte « Accès à l'espace Amicale » permet de gérer les administrateurs sans passer par la console Firebase : liste des personnes qui ont accès, ajout par adresse Google, retrait. Un admin gère les accès de sa caserne ; un super-admin gère toutes les casernes. L'ancien champ « Admins autorisés », qui n'avait aucun effet, est supprimé. Les règles Firestore (firestore.rules) doivent être republiées une fois dans la console pour que cette carte fonctionne." },
   { version: "1.21", date: "2026-11-25", texte: "Un foyer encore absent au 3ème passage prend désormais son propre statut « Sans réponse » (gris) au lieu de rester « Absent ». Il est toujours compté comme traité et n'est plus relancé ; on le reconnaît dans la liste des passages, dans la grille de la rue (numéro gris, avec sa légende), dans les statistiques, le bilan de l'équipe et le PDF. Le compteur « traités / boîtes restantes » de la page d'un secteur tient aussi compte de cette règle." },
   { version: "1.20", date: "2026-11-25", texte: "Foyers absents : au 3ème passage, un foyer encore absent est désormais compté comme traité (boîtes traitées et restantes, avancement de l'équipe, totaux du secteur) et retiré de la liste des relances. Il garde le statut « Absent » dans les passages. Avant le 3ème passage, rien ne change : un foyer absent reste à revoir et n'est pas compté comme traité. La fenêtre de relance prévient au 3ème passage." },
@@ -5705,6 +5869,12 @@ async function renderDashboard() {
       <div id="map-legend" class="map-legend">
         <span><i style="background:#9CA3AF"></i> Non affecté</span>
       </div>
+      <div class="map-legend map-legend--points" title="Chaque point est une adresse : il prend la couleur de ce que l'équipier y a saisi">
+        <strong>Points :</strong>
+        ${Object.values(COULEURS_STATUT_NUM).map(v => `<span><i class="legend-rond" style="background:${v.bg}"></i> ${h(v.label)}</span>`).join('')}
+        <span><i class="legend-rond" style="background:#E5E7EB;border:1px solid #9CA3AF"></i> Inhabitée</span>
+        <span><i class="legend-rond legend-rond--secteur"></i> Pas encore visitée (couleur du secteur)</span>
+      </div>
     </div>
   `);
   bindLogout();
@@ -5713,7 +5883,20 @@ async function renderDashboard() {
   let dashboardMap = null;
   initCarte("dashboard-map", { zoom: 11, center: CENTRE_CARTE_PAR_ORGANISATION[APP.organisationId] }).then(map => { dashboardMap = map; refreshCarte(); });
 
+  // Passages lus par refreshDashboard (une seule lecture pour les statistiques et pour la couleur des points)
+  let passagesCarte = [];
+  // Un redessin à la fois : deux dessins qui se chevauchent superposeraient des points aux couleurs périmées.
+  let carteEnCours = false, carteARefaire = false;
   async function refreshCarte() {
+    if (!dashboardMap) return;
+    if (carteEnCours) { carteARefaire = true; return; }
+    carteEnCours = true;
+    try {
+      do { carteARefaire = false; await dessinerCarte(); } while (carteARefaire);
+    } finally { carteEnCours = false; }
+  }
+
+  async function dessinerCarte() {
     if (!dashboardMap) return;
     const [secteurs, equipes] = await Promise.all([lireSecteurs(), lireEquipes()]);
     // Nettoyer les anciennes couches
@@ -5723,7 +5906,9 @@ async function renderDashboard() {
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap contributors', maxZoom: 19 }).addTo(dashboardMap);
       dashboardMap._hasTileLayer = true;
     }
-    const couches = await afficherSecteursSurCarte(dashboardMap, secteurs, equipes);
+    // Après le premier dessin, la vue (zoom, position) de l'administrateur n'est plus recadrée à chaque saisie.
+    const couches = await afficherSecteursSurCarte(dashboardMap, secteurs, equipes, passagesCarte, { conserverVue: !!dashboardMap._vueCadree });
+    if (couches && couches.length) dashboardMap._vueCadree = true;
 
     // Légende dynamique : une couleur par équipe
     const legend = document.getElementById("map-legend");
@@ -5782,6 +5967,7 @@ async function renderDashboard() {
       lireSecteurs(),
       fsGetAllOrg(COLLECTIONS.PASSAGES)
     ]);
+    passagesCarte = passagesActuels;
     const badgesParEquipe = calculerBadges(stats.parEquipe, secteursActuels, passagesActuels);
 
     // Réparation silencieuse des totaux de secteur si un écart persiste (voir corrigerTotauxSecteurs :
@@ -8769,7 +8955,11 @@ async function renderTerrainPassages() {
       </header>
 
       <!-- Mini carte du secteur -->
-      <div id="terrain-secteur-map" style="height:200px;margin:0 16px 16px;border-radius:12px;overflow:hidden;border:1.5px solid var(--gris-bord);"></div>
+      <div id="terrain-secteur-map" style="height:200px;margin:0 16px 8px;border-radius:12px;overflow:hidden;border:1.5px solid var(--gris-bord);"></div>
+      <div class="map-legend map-legend--points map-legend--terrain" title="Chaque point est une adresse : il prend la couleur de ce que ton équipe y a saisi">
+        ${['don', 'offert', 'refuse', 'absent', 'relance', 'sans_reponse'].map(k => `<span><i class="legend-rond" style="background:${COULEURS_STATUT_NUM[k].bg}"></i> ${h(COULEURS_STATUT_NUM[k].label)}</span>`).join('')}
+        <span><i class="legend-rond legend-rond--secteur"></i> Pas encore visité</span>
+      </div>
 
       <div id="terrain-stats" class="terrain-stats"></div>
       <div id="mode-rue" class="mode-rue"></div>
@@ -8829,10 +9019,13 @@ async function renderTerrainPassages() {
     </div>
   `;
 
-  // Mini carte du secteur
+  // Mini carte du secteur : chaque point (adresse) prend la couleur de ce que l'équipe y a saisi
+  APP._passagesTerrain = null;     // renseigné par l'écouteur des passages ci-dessous
+  APP._terrainMap = null;          // carte de la page précédente : plus valable
   initCarte("terrain-secteur-map", { zoom: 13, scrollWheelZoom: false }).then(map => {
     APP._terrainMap = map;
-    afficherSecteurUnique(map, secteur);
+    const courant = APP._secteurCourant && APP._secteurCourant.id === secteur.id ? APP._secteurCourant : secteur;
+    afficherSecteurUnique(map, courant, APP._passagesTerrain || []);
   });
 
   const unsubNet = bindNetworkBadge();
@@ -9082,11 +9275,16 @@ async function renderTerrainPassages() {
       APP._secteurCourant = s;
       // Redessiner la grille si une rue est active
       if (APP._rueActive) rafraichirModeRue();
+      // Adresses regroupées ou marquées inhabitées : la couleur des points de la carte peut changer
+      if (APP._passagesTerrain) majPointsSecteurUnique(APP._terrainMap, s, APP._passagesTerrain);
     }
   });
   APP.unsubs.push(unsubSect);
 
   const unsub = ecouterPassagesSecteur(secteurId, (passages) => {
+    // ── Points de la carte du secteur : couleur selon la saisie ──
+    APP._passagesTerrain = passages;
+    majPointsSecteurUnique(APP._terrainMap, APP._secteurCourant || secteur, passages);
     // ── Bandeau de statistiques du secteur ──
     majStatsTerrain(secteur, passages);
     // ── Mode « rue en cours » ── (secteur rafraîchi si compléments modifiés)
@@ -9645,14 +9843,7 @@ window.afficherMonBilan = async () => {
 //  MODE « RUE EN COURS » — saisie rapide par grille de numéros
 // ════════════════════════════════════════════════════════════
 
-const COULEURS_STATUT_NUM = {
-  don:     { bg: "#16A34A", label: "Don" },
-  offert:  { bg: "#2563EB", label: "Offert" },
-  refuse:  { bg: "#EF4444", label: "Refus" },
-  absent:  { bg: "#EAB308", label: "Absent" },
-  sans_reponse: { bg: "#6B7280", label: "Sans réponse" },
-  relance: { bg: "#F97316", label: "À relancer" }
-};
+// Palette des statuts : définie dans carte.js (COULEURS_STATUT_NUM), partagée avec les points de la carte.
 
 // Normalise une adresse pour comparaison (numéro + rue)
 function normAdr(s) {

@@ -45,7 +45,8 @@ import { vocalDisponible, analyserPhrase, ecouterVocal } from "./vocal.js";
 import { tracer, lireJournal, viderJournal, ACTIONS, ACTION_LABEL, ecartCumule } from "./journal.js";
 import { geolocDisponible, positionActuelle, adressesProches, chercherAdresses, nbFoyers, numerosDeRue, coordsRue, ruesDuSecteur, analyserRuesSecteur, ruesSansSecteur, diagnostiquerImportSecteurs, adresseComptee, suggererRues } from "./geoloc.js";
 import {
-  initCarte, afficherSecteursSurCarte, afficherSecteurUnique, secteurALaPosition, PALETTE_EQUIPES
+  initCarte, afficherSecteursSurCarte, afficherSecteurUnique, majPointsSecteurUnique, secteurALaPosition, PALETTE_EQUIPES,
+  COULEURS_STATUT_NUM
 } from "./carte.js";
 
 // Modules à effet de bord : invitation à installer et détection de mise à jour
@@ -746,6 +747,7 @@ function parseCSV(text) {
 // Incrémenter le numéro mineur (x.Y) à chaque changement notable, le majeur
 // pour une refonte importante.
 const CHANGELOG = [
+  { version: "1.23", date: "2026-12-27", texte: "Cartes : les points d'adresse changent de couleur selon ce que l'équipier a saisi. Vert = don, bleu = offert, rouge = refus, jaune = absent, orange = à relancer, gris foncé = sans réponse, gris clair = inhabitée ; une adresse pas encore visitée garde la couleur de son secteur. C'est la même palette que la grille des numéros. Côté équipier, la mini carte du secteur se met à jour dès qu'un passage est enregistré ; côté Amicale, la carte du tableau de bord se met à jour à chaque saisie sans recadrer la vue, et toucher un point affiche l'adresse, son état, le montant et l'équipe. Une adresse regroupée (« Même boîte que… ») prend la couleur de son adresse principale. Une légende des couleurs est ajoutée sous chaque carte." },
   { version: "1.22", admin: true, date: "2026-12-02", texte: "Page Configuration : la nouvelle carte « Accès à l'espace Amicale » permet de gérer les administrateurs sans passer par la console Firebase : liste des personnes qui ont accès, ajout par adresse Google, retrait. Un admin gère les accès de sa caserne ; un super-admin gère toutes les casernes. L'ancien champ « Admins autorisés », qui n'avait aucun effet, est supprimé. Les règles Firestore (firestore.rules) doivent être republiées une fois dans la console pour que cette carte fonctionne." },
   { version: "1.21", date: "2026-11-25", texte: "Un foyer encore absent au 3ème passage prend désormais son propre statut « Sans réponse » (gris) au lieu de rester « Absent ». Il est toujours compté comme traité et n'est plus relancé ; on le reconnaît dans la liste des passages, dans la grille de la rue (numéro gris, avec sa légende), dans les statistiques, le bilan de l'équipe et le PDF. Le compteur « traités / boîtes restantes » de la page d'un secteur tient aussi compte de cette règle." },
   { version: "1.20", date: "2026-11-25", texte: "Foyers absents : au 3ème passage, un foyer encore absent est désormais compté comme traité (boîtes traitées et restantes, avancement de l'équipe, totaux du secteur) et retiré de la liste des relances. Il garde le statut « Absent » dans les passages. Avant le 3ème passage, rien ne change : un foyer absent reste à revoir et n'est pas compté comme traité. La fenêtre de relance prévient au 3ème passage." },
@@ -947,6 +949,12 @@ async function renderDashboard() {
       <div id="map-legend" class="map-legend">
         <span><i style="background:#9CA3AF"></i> Non affecté</span>
       </div>
+      <div class="map-legend map-legend--points" title="Chaque point est une adresse : il prend la couleur de ce que l'équipier y a saisi">
+        <strong>Points :</strong>
+        ${Object.values(COULEURS_STATUT_NUM).map(v => `<span><i class="legend-rond" style="background:${v.bg}"></i> ${h(v.label)}</span>`).join('')}
+        <span><i class="legend-rond" style="background:#E5E7EB;border:1px solid #9CA3AF"></i> Inhabitée</span>
+        <span><i class="legend-rond legend-rond--secteur"></i> Pas encore visitée (couleur du secteur)</span>
+      </div>
     </div>
   `);
   bindLogout();
@@ -955,7 +963,20 @@ async function renderDashboard() {
   let dashboardMap = null;
   initCarte("dashboard-map", { zoom: 11, center: CENTRE_CARTE_PAR_ORGANISATION[APP.organisationId] }).then(map => { dashboardMap = map; refreshCarte(); });
 
+  // Passages lus par refreshDashboard (une seule lecture pour les statistiques et pour la couleur des points)
+  let passagesCarte = [];
+  // Un redessin à la fois : deux dessins qui se chevauchent superposeraient des points aux couleurs périmées.
+  let carteEnCours = false, carteARefaire = false;
   async function refreshCarte() {
+    if (!dashboardMap) return;
+    if (carteEnCours) { carteARefaire = true; return; }
+    carteEnCours = true;
+    try {
+      do { carteARefaire = false; await dessinerCarte(); } while (carteARefaire);
+    } finally { carteEnCours = false; }
+  }
+
+  async function dessinerCarte() {
     if (!dashboardMap) return;
     const [secteurs, equipes] = await Promise.all([lireSecteurs(), lireEquipes()]);
     // Nettoyer les anciennes couches
@@ -965,7 +986,9 @@ async function renderDashboard() {
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap contributors', maxZoom: 19 }).addTo(dashboardMap);
       dashboardMap._hasTileLayer = true;
     }
-    const couches = await afficherSecteursSurCarte(dashboardMap, secteurs, equipes);
+    // Après le premier dessin, la vue (zoom, position) de l'administrateur n'est plus recadrée à chaque saisie.
+    const couches = await afficherSecteursSurCarte(dashboardMap, secteurs, equipes, passagesCarte, { conserverVue: !!dashboardMap._vueCadree });
+    if (couches && couches.length) dashboardMap._vueCadree = true;
 
     // Légende dynamique : une couleur par équipe
     const legend = document.getElementById("map-legend");
@@ -1024,6 +1047,7 @@ async function renderDashboard() {
       lireSecteurs(),
       fsGetAllOrg(COLLECTIONS.PASSAGES)
     ]);
+    passagesCarte = passagesActuels;
     const badgesParEquipe = calculerBadges(stats.parEquipe, secteursActuels, passagesActuels);
 
     // Réparation silencieuse des totaux de secteur si un écart persiste (voir corrigerTotauxSecteurs :
@@ -4011,7 +4035,11 @@ async function renderTerrainPassages() {
       </header>
 
       <!-- Mini carte du secteur -->
-      <div id="terrain-secteur-map" style="height:200px;margin:0 16px 16px;border-radius:12px;overflow:hidden;border:1.5px solid var(--gris-bord);"></div>
+      <div id="terrain-secteur-map" style="height:200px;margin:0 16px 8px;border-radius:12px;overflow:hidden;border:1.5px solid var(--gris-bord);"></div>
+      <div class="map-legend map-legend--points map-legend--terrain" title="Chaque point est une adresse : il prend la couleur de ce que ton équipe y a saisi">
+        ${['don', 'offert', 'refuse', 'absent', 'relance', 'sans_reponse'].map(k => `<span><i class="legend-rond" style="background:${COULEURS_STATUT_NUM[k].bg}"></i> ${h(COULEURS_STATUT_NUM[k].label)}</span>`).join('')}
+        <span><i class="legend-rond legend-rond--secteur"></i> Pas encore visité</span>
+      </div>
 
       <div id="terrain-stats" class="terrain-stats"></div>
       <div id="mode-rue" class="mode-rue"></div>
@@ -4071,10 +4099,13 @@ async function renderTerrainPassages() {
     </div>
   `;
 
-  // Mini carte du secteur
+  // Mini carte du secteur : chaque point (adresse) prend la couleur de ce que l'équipe y a saisi
+  APP._passagesTerrain = null;     // renseigné par l'écouteur des passages ci-dessous
+  APP._terrainMap = null;          // carte de la page précédente : plus valable
   initCarte("terrain-secteur-map", { zoom: 13, scrollWheelZoom: false }).then(map => {
     APP._terrainMap = map;
-    afficherSecteurUnique(map, secteur);
+    const courant = APP._secteurCourant && APP._secteurCourant.id === secteur.id ? APP._secteurCourant : secteur;
+    afficherSecteurUnique(map, courant, APP._passagesTerrain || []);
   });
 
   const unsubNet = bindNetworkBadge();
@@ -4324,11 +4355,16 @@ async function renderTerrainPassages() {
       APP._secteurCourant = s;
       // Redessiner la grille si une rue est active
       if (APP._rueActive) rafraichirModeRue();
+      // Adresses regroupées ou marquées inhabitées : la couleur des points de la carte peut changer
+      if (APP._passagesTerrain) majPointsSecteurUnique(APP._terrainMap, s, APP._passagesTerrain);
     }
   });
   APP.unsubs.push(unsubSect);
 
   const unsub = ecouterPassagesSecteur(secteurId, (passages) => {
+    // ── Points de la carte du secteur : couleur selon la saisie ──
+    APP._passagesTerrain = passages;
+    majPointsSecteurUnique(APP._terrainMap, APP._secteurCourant || secteur, passages);
     // ── Bandeau de statistiques du secteur ──
     majStatsTerrain(secteur, passages);
     // ── Mode « rue en cours » ── (secteur rafraîchi si compléments modifiés)
@@ -4887,14 +4923,7 @@ window.afficherMonBilan = async () => {
 //  MODE « RUE EN COURS » — saisie rapide par grille de numéros
 // ════════════════════════════════════════════════════════════
 
-const COULEURS_STATUT_NUM = {
-  don:     { bg: "#16A34A", label: "Don" },
-  offert:  { bg: "#2563EB", label: "Offert" },
-  refuse:  { bg: "#EF4444", label: "Refus" },
-  absent:  { bg: "#EAB308", label: "Absent" },
-  sans_reponse: { bg: "#6B7280", label: "Sans réponse" },
-  relance: { bg: "#F97316", label: "À relancer" }
-};
+// Palette des statuts : définie dans carte.js (COULEURS_STATUT_NUM), partagée avec les points de la carte.
 
 // Normalise une adresse pour comparaison (numéro + rue)
 function normAdr(s) {
