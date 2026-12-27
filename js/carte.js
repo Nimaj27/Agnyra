@@ -1,4 +1,4 @@
-import { pointsSecteur, adressesSansSecteur, cleBaseCommune } from "./geoloc.js";
+import { pointsSecteur, adressesSecteur, adressesSansSecteur, cleBaseCommune, indexerPassages, etatsAdresses } from "./geoloc.js";
 // Échappement HTML des données de secteur affichées dans les popups Leaflet.
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" }[c]));
 // ── Polygones précalculés des secteurs découpés ──
@@ -206,17 +206,93 @@ export async function initCarte(containerId, options={}) {
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution:'© OpenStreetMap contributors', maxZoom:19 }).addTo(map);
   return map;
 }
+// ── Ce que l'équipier a saisi sur une adresse, vu sur son point ──
+// Tant qu'elle n'est pas visitée, l'adresse est un point de la couleur de son secteur. Dès qu'un passage est saisi, le rond
+// perd cette couleur (blanc neutre) et ne garde qu'une CROIX de la couleur du statut. Même palette que la grille des
+// numéros de l'équipier (saisie rapide par rue). Inhabitée = point vide (blanc, contour du secteur).
+export const COULEURS_STATUT_NUM = {
+  don:     { bg: "#16A34A", label: "Don" },
+  offert:  { bg: "#2563EB", label: "Offert" },
+  refuse:  { bg: "#EF4444", label: "Refus" },
+  absent:  { bg: "#EAB308", label: "Absent" },
+  sans_reponse: { bg: "#6B7280", label: "Sans réponse" },
+  relance: { bg: "#F97316", label: "À relancer" }
+};
+// Point d'adresse : un cercle (rendu canvas) qui, quand `_croix` est renseignée, porte une croix de cette couleur.
+// Défini à la première utilisation : Leaflet n'est chargé qu'à l'ouverture d'une carte.
+let _PointAdresse = null;
+function creerPoint(latlng, options) {
+  if (!_PointAdresse) {
+    _PointAdresse = L.CircleMarker.extend({
+      _updatePath() {
+        this._renderer._updateCircle(this);
+        const r = this._renderer, ctx = r._ctx;
+        if (!this._croix || !ctx || !r._drawing || this._empty()) return;
+        const p = this._point, k = Math.max(this._radius * 0.5, 1.2), w = Math.max(this._radius * 0.42, 1.5);
+        ctx.save();
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(p.x - k, p.y - k); ctx.lineTo(p.x + k, p.y + k);
+        ctx.moveTo(p.x + k, p.y - k); ctx.lineTo(p.x - k, p.y + k);
+        ctx.strokeStyle = "#FFFFFF"; ctx.lineWidth = w + 1.2; ctx.stroke();   // liseré blanc : croix lisible sur toute couleur de secteur
+        ctx.strokeStyle = this._croix; ctx.lineWidth = w; ctx.stroke();
+        ctx.restore();
+      }
+    });
+  }
+  return new _PointAdresse(latlng, options);
+}
+function styleEtat(statut, couleurSecteur) {
+  const c = COULEURS_STATUT_NUM[statut];
+  // saisi : le rond perd la couleur de son secteur (blanc neutre, fin contour gris) et ne garde que la croix de couleur ;
+  // un peu plus gros pour que la croix reste lisible
+  if (c) return { fillColor: "#FFFFFF", color: "#94A3B8", weight: 1, fillOpacity: 0.97, facteur: 1.8, croix: c.bg };
+  if (statut === "inhabitee") return { fillColor: "#FFFFFF", color: couleurSecteur, weight: 1.5, fillOpacity: 0.9, facteur: 0.95, croix: null };
+  return { fillColor: couleurSecteur, color: "#FFFFFF", weight: 1, fillOpacity: 0.8, facteur: 1, croix: null };
+}
+function libelleEtat(statut) {
+  return COULEURS_STATUT_NUM[statut]?.label || (statut === "inhabitee" ? "Inhabitée" : "Pas encore visitée");
+}
+// Applique l'état d'une adresse à son point (croix, contour, taille). `rayon` : rayon de base au zoom courant.
+function appliquerEtat(m, etat, rayon) {
+  const st = styleEtat(etat.statut, m._couleurSecteur);
+  m._etat = etat; m._facteur = st.facteur; m._croix = st.croix;
+  m.setStyle({ color: st.color, weight: st.weight, fillColor: st.fillColor, fillOpacity: st.fillOpacity });   // redessine le point
+  m.setRadius(rayon * st.facteur);
+  if (m._croix && m._map) m.bringToFront();     // point déjà sur la carte (saisie en direct) : au-dessus de ses voisins
+}
+// Contenu de la fenêtre d'un point : adresse, état, et pour un passage saisi le montant et l'équipe.
+function popupAdresse(m, entete = "") {
+  const a = m._adresse, etat = m._etat || { statut: null }, p = etat.passage;
+  const c = COULEURS_STATUT_NUM[etat.statut]?.bg || "#6B7280";
+  const signe = COULEURS_STATUT_NUM[etat.statut] ? "✕" : etat.statut === "inhabitee" ? "○" : "●";
+  let detail = "";
+  if (p && etat.statut === "don") detail = ` · ${Number(p.montant || 0).toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+  if (p && p.equipeNom) detail += `<br><span style="color:#666">👥 ${esc(p.equipeNom)}</span>`;
+  return `<div style="font-family:Inter,sans-serif;min-width:160px;"><strong>${esc(a.numero)} ${esc(a.rue)}</strong><br>`
+    + `<span style="color:${esc(c)};font-weight:700">${signe} ${esc(libelleEtat(etat.statut))}</span>${detail}`
+    + (entete ? `<hr style="border:0;border-top:1px solid #E5E7EB;margin:8px 0">${entete}` : "") + `</div>`;
+}
+// Pastille de légende : un point (couleur « secteur » neutre) avec la croix du statut, ou vide (inhabitée), ou plein sans croix.
+export function pastilleLegende(type, couleur) {
+  const svg = corps => `<svg class="legend-pastille" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">${corps}</svg>`;
+  // saisi : rond blanc (plus de couleur de secteur) + croix de la couleur du statut
+  if (type === "croix") return svg(`<circle cx="8" cy="8" r="7" fill="#fff" stroke="#94A3B8" stroke-width="1.2"/><path d="M5.2 5.2l5.6 5.6M10.8 5.2l-5.6 5.6" stroke="${couleur}" stroke-width="2.2" stroke-linecap="round" fill="none"/>`);
+  if (type === "vide") return svg(`<circle cx="8" cy="8" r="6.6" fill="#fff" stroke="#94A3B8" stroke-width="1.6"/>`);
+  return svg(`<circle cx="8" cy="8" r="7.2" fill="#94A3B8" stroke="#fff" stroke-width="1"/>`);   // pas encore visitée : couleur du secteur
+}
+
 // Taille des points d'adresse selon le zoom : trop gros de loin, ils fusionnent en taches
 // de couleur ; de près, ils doivent rester faciles à toucher.
 const rayonPoint = z => z <= 9 ? 1.8 : z === 10 ? 2.4 : z === 11 ? 3.2 : z === 12 ? 3.8 : 4.5;
 function ajusterRayonPoints(map) {
   const r = rayonPoint(map.getZoom());
-  (map._pointsAdresses || []).forEach(m => m.setRadius(m._sansSecteur ? r * 0.85 : r));
+  (map._pointsAdresses || []).forEach(m => m.setRadius(r * (m._facteur || 1)));
 }
 // En dessous de ce zoom, les adresses d'une commune ne se distinguent plus à l'écran.
 const ZOOM_MIN_VUE_INITIALE = 11;
 
-export async function afficherSecteursSurCarte(map, secteurs, equipes=[]) {
+export async function afficherSecteursSurCarte(map, secteurs, equipes=[], passages=[], { conserverVue=false } = {}) {
   const layers=[], bounds=[], points=[];
   const rendu = L.canvas({ padding: 0.5 }); // des centaines d'adresses : rendu canvas
   const rayon0 = rayonPoint(map.getZoom());
@@ -260,7 +336,7 @@ export async function afficherSecteursSurCarte(map, secteurs, equipes=[]) {
     for (const a of sansSecteur) {
       const m = L.circleMarker([a.lat, a.lon], { renderer: rendu, radius: rayon0 * 0.85, color: "#FFFFFF", weight: 0.8, fillColor: "#9CA3AF", fillOpacity: 0.85 })
         .bindPopup(`<strong>${esc(a.numero)} ${esc(a.rue)}</strong><br><span style="color:#666">Aucun secteur</span>`);
-      m._sansSecteur = true; points.push(m);
+      m._sansSecteur = true; m._facteur = 0.85; points.push(m);
       if (!parCommune.has(a.commune)) parCommune.set(a.commune, []);
       parCommune.get(a.commune).push(m);
     }
@@ -275,11 +351,30 @@ export async function afficherSecteursSurCarte(map, secteurs, equipes=[]) {
     .filter(s => !POLYGONES_SECTEURS[s.nom] && !(nbParCommune[baseDe(s)] > 1) && COMMUNES_INSEE[s.commune] && pointsSecteur(s).length === 0)
     .map(s => COMMUNES_INSEE[s.commune]))].map(code => fetchContourCommune(code)));
 
+  // Passages indexés par adresse : un par secteur, et un par commune (base d'adresses) pour retrouver la
+  // principale d'un regroupement « Même boîte que… » qui se trouve dans un autre secteur de la commune.
+  const secteurParId = new Map(secteurs.map(s => [s.id, s]));
+  const passagesDuSecteur = new Map(), passagesDeLaBase = new Map();
+  for (const p of passages || []) {
+    const s = p && !p.horsSecteur && p.secteurId ? secteurParId.get(p.secteurId) : null;
+    if (!s) continue;
+    if (!passagesDuSecteur.has(s.id)) passagesDuSecteur.set(s.id, []);
+    passagesDuSecteur.get(s.id).push(p);
+    if (!passagesDeLaBase.has(baseDe(s))) passagesDeLaBase.set(baseDe(s), []);
+    passagesDeLaBase.get(baseDe(s)).push(p);
+  }
+  const indexBases = new Map();
+  const indexDeLaBase = base => {
+    if (!indexBases.has(base)) indexBases.set(base, indexerPassages(base, passagesDeLaBase.get(base)));
+    return indexBases.get(base);
+  };
+
   for (const secteur of secteurs) {
     const codeInsee = COMMUNES_INSEE[secteur.commune];
     const communeDecoupee = nbParCommune[baseDe(secteur)] > 1;
-    // Un point par adresse du secteur (rien pour un secteur à polygone précalculé ou sans rues)
-    const pointsAdresses = POLYGONES_SECTEURS[secteur.nom] ? [] : pointsSecteur(secteur);
+    // Une adresse par point du secteur (rien pour un secteur à polygone précalculé ou sans rues)
+    const adressesDuSecteur = POLYGONES_SECTEURS[secteur.nom] ? [] : adressesSecteur(secteur);
+    const pointsAdresses = adressesDuSecteur.map(a => [a.lon, a.lat]);
 
     let geojson = null;
     // 1. Polygone précalculé (partition Voronoï, sans chevauchement) — instantané
@@ -319,8 +414,15 @@ export async function afficherSecteursSurCarte(map, secteurs, equipes=[]) {
     const popupHtml = `<div style="font-family:Inter,sans-serif;min-width:160px;"><strong>${esc(secteur.nom)}</strong><br><span style="color:#666">${esc(secteur.commune)}</span><br>👥 ${esc(secteur.equipNom||'Non affecté')}<br><strong style="color:#16A34A">${Number(secteur.totalCollecte||0).toLocaleString('fr-FR')} €</strong></div>`;
     if (layer) { layer.bindPopup(popupHtml); layer.addTo(map); layers.push(layer); }
     if (pointsAdresses.length) {
-      const marqueurs = pointsAdresses.map(([lon, lat]) =>
-        L.circleMarker([lat, lon], { renderer: rendu, radius: rayon0, color: "#FFFFFF", weight: 1, fillColor: couleur, fillOpacity: 0.95 }).bindPopup(popupHtml));
+      // Un point par adresse, coloré selon ce que l'équipier y a saisi (don, refus, absent…) ; sans saisie,
+      // il garde la couleur du secteur. La fenêtre du point (adresse + état) se construit à l'ouverture.
+      const etats = etatsAdresses(secteur, adressesDuSecteur, indexerPassages(secteur.commune, passagesDuSecteur.get(secteur.id)), indexDeLaBase(baseDe(secteur)));
+      const marqueurs = adressesDuSecteur.map((a, i) => {
+        const m = creerPoint([a.lat, a.lon], { renderer: rendu, radius: rayon0 });
+        m._adresse = a; m._couleurSecteur = couleur;
+        appliquerEtat(m, etats[i], rayon0);
+        return m.bindPopup(() => popupAdresse(m, popupHtml));
+      });
       points.push(...marqueurs);
       const groupe = L.layerGroup(marqueurs);
       groupe.addTo(map); layers.push(groupe);
@@ -328,7 +430,8 @@ export async function afficherSecteursSurCarte(map, secteurs, equipes=[]) {
     const b = layer ? layer.getBounds() : L.latLngBounds(pointsAdresses.map(([lon, lat]) => [lat, lon]));
     if (b.isValid()) bounds.push(b);
   }
-  if (bounds.length>0) {
+  // `conserverVue` : redessin après une saisie, la vue de l'administrateur (zoom, position) ne bouge pas.
+  if (bounds.length>0 && !conserverVue) {
     let ab=bounds[0]; bounds.forEach(b=>{ab=ab.extend(b);});
     map.fitBounds(ab,{padding:[20,20], animate:false});
     // Emprise trop large (un contour communal ou un secteur éloigné) : la vue d'ensemble serait
@@ -338,12 +441,29 @@ export async function afficherSecteursSurCarte(map, secteurs, equipes=[]) {
       map.setView(L.latLngBounds(points.map(m => m.getLatLng())).getCenter(), ZOOM_MIN_VUE_INITIALE, { animate:false });
     }
   }
+  // Les points saisis (avec croix) sont dessinés au-dessus de leurs voisins non visités
+  points.forEach(m => { if (m._croix) m.bringToFront(); });
   map._pointsAdresses = points;
   if (!map._zoomPointsLie) { map._zoomPointsLie = true; map.on("zoomend", () => ajusterRayonPoints(map)); }
   ajusterRayonPoints(map);
   return layers;
 }
-export async function afficherSecteurUnique(map, secteur) {
+// Recolore les points de la carte d'un secteur (afficherSecteurUnique) d'après les passages saisis. Appelée à chaque
+// changement de la liste des passages : seuls les points dont l'état change sont redessinés. Sans effet tant que la
+// carte n'est pas prête (afficherSecteurUnique utilise alors les passages les plus récents).
+export function majPointsSecteurUnique(map, secteur, passages) {
+  const pts = map && map._pointsSecteurUnique;
+  if (!pts || !pts.length) return;
+  const index = indexerPassages(secteur.commune, passages);
+  const etats = etatsAdresses(secteur, pts.map(m => m._adresse), index, index);
+  const rayon = 3.5;
+  pts.forEach((m, i) => {
+    const e = etats[i];
+    if (m._etat && m._etat.statut === e.statut && m._etat.passage?.id === e.passage?.id && m._etat.passage?.montant === e.passage?.montant) return;
+    appliquerEtat(m, e, rayon);
+  });
+}
+export async function afficherSecteurUnique(map, secteur, passages=[]) {
   const couleur = secteur.couleur || "#E50410";
 
   // 1. Polygone précalculé du secteur (ancien découpage de Pacy/Ménilles/Saint-Aquilin)
@@ -356,16 +476,24 @@ export async function afficherSecteurUnique(map, secteur) {
   //    d'elles et un point par adresse. Contrairement au contour communal, cela ne
   //    surligne pas toute la commune quand elle est découpée en plusieurs secteurs.
   if (!geojson) {
-    const pts = pointsSecteur(secteur);
-    if (pts.length >= 3) {
+    const adresses = adressesSecteur(secteur);
+    if (adresses.length >= 3) {
       const groupe = L.featureGroup();
       const zone = await zoneDepuisAdresses(secteur);
       if (zone) L.geoJSON(zone, { style: { color: couleur, weight: 2, fillColor: couleur, fillOpacity: 0.12 } }).addTo(groupe);
       const rendu = L.canvas({ padding: 0.5 });
-      pts.forEach(([lon, lat]) => L.circleMarker([lat, lon], {
-        renderer: rendu, radius: 3.5, color: "#FFFFFF", weight: 1, fillColor: couleur, fillOpacity: 0.95
-      }).addTo(groupe));
+      // Un point par adresse, coloré selon ce que l'équipe y a saisi ; sans saisie il garde la couleur du secteur.
+      const index = indexerPassages(secteur.commune, passages);
+      const etats = etatsAdresses(secteur, adresses, index, index);
+      map._pointsSecteurUnique = adresses.map((a, i) => {
+        const m = creerPoint([a.lat, a.lon], { renderer: rendu, radius: 3.5 });
+        m._adresse = a; m._couleurSecteur = couleur;
+        appliquerEtat(m, etats[i], 3.5);
+        m.bindPopup(() => popupAdresse(m)).addTo(groupe);
+        return m;
+      });
       groupe.addTo(map);
+      map._pointsSecteurUnique.forEach(m => { if (m._croix) m.bringToFront(); });   // les points saisis au-dessus des autres
       const b = groupe.getBounds();
       if (b.isValid()) map.fitBounds(b, { padding: [25, 25] });
       return groupe;

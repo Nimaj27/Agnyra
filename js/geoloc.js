@@ -462,8 +462,10 @@ export function ruesSansSecteur(secteurs) {
   }).sort((a, b) => a.commune.localeCompare(b.commune, "fr") || a.rue.localeCompare(b.rue, "fr", { numeric: true }));
 }
 
-// Points GPS [lon, lat] de toutes les adresses d'un secteur (rues et numéros autorisés)
-export function pointsSecteur(secteur) {
+// Adresses de la base d'adresses couvertes par un secteur (rues et numéros autorisés) :
+// [{ lon, lat, numero, rue, cle }]. `cle` identifie l'adresse (numéro + rue, rues jumelles confondues) :
+// c'est elle qui relie un point de la carte au passage saisi par l'équipier (voir cleAdresse).
+export function adressesSecteur(secteur) {
   if (!secteur || !secteur.commune || !secteur.rues || secteur.rues.length === 0) return [];
   const data = donneesCommune(secteur.commune);
   if (!data) return [];
@@ -477,13 +479,78 @@ export function pointsSecteur(secteur) {
     }
   }
 
-  const points = [];
+  const adresses = [];
   for (const p of data.p) {
     if (!(p[1] in filtre)) continue;
     const autorises = filtre[p[1]];
-    if (autorises === null || autorises.includes(normRueG(p[0]))) points.push([p[3], p[2]]);
+    if (autorises === null || autorises.includes(normRueG(p[0]))) {
+      adresses.push({ lon: p[3], lat: p[2], numero: p[0], rue: data.r[p[1]], cle: `${normRueG(p[0])}|${data.groupe[p[1]]}` });
+    }
   }
-  return points;
+  return adresses;
+}
+
+// Points GPS [lon, lat] de toutes les adresses d'un secteur (rues et numéros autorisés)
+export function pointsSecteur(secteur) {
+  return adressesSecteur(secteur).map(a => [a.lon, a.lat]);
+}
+
+// ── Couleur des points de la carte : état de chaque adresse d'après les saisies des équipiers ──
+// Clé d'une adresse saisie (« 12 Rue des Soupirs ») dans une commune : la même que celle de adressesSecteur,
+// quelle que soit la casse, les accents, la ponctuation ou le nom jumeau de la rue. null si la rue est inconnue de la base.
+const _groupesRue = new WeakMap();
+export function cleAdresse(commune, adresse) {
+  const m = String(adresse || "").trim().match(/^(\S+)\s+(.+)$/);
+  const data = m && commune ? donneesCommune(commune) : null;
+  if (!data) return null;
+  const nRue = normRueG(m[2]);
+  let groupes = _groupesRue.get(data);
+  if (!groupes) { groupes = new Map(); _groupesRue.set(data, groupes); }
+  if (!groupes.has(nRue)) { const idx = indicesRue(data, nRue); groupes.set(nRue, idx.length ? data.groupe[idx[0]] : -1); }
+  const g = groupes.get(nRue);
+  return g === -1 ? null : `${normRueG(m[1])}|${g}`;
+}
+
+// Passages d'une commune indexés par adresse (clé de cleAdresse). Plusieurs passages pour une même adresse (cas
+// anormal : le formulaire l'évite) : le plus récent l'emporte. Les ventes hors secteur n'ont pas de point : ignorées.
+export function indexerPassages(commune, passages) {
+  const index = new Map();
+  for (const p of passages || []) {
+    if (!p || p.horsSecteur) continue;
+    const cle = cleAdresse(commune, p.adresse);
+    if (!cle) continue;
+    const prec = index.get(cle);
+    if (!prec || String(p.datePassage || "") >= String(prec.datePassage || "")) index.set(cle, p);
+  }
+  return index;
+}
+
+// État de chaque adresse de `adresses` (résultat de adressesSecteur), dans le même ordre :
+//   { statut: "don" | "offert" | "refuse" | "absent" | "relance" | "sans_reponse", passage }  adresse saisie par l'équipier
+//   { statut: "inhabitee" }                                                                  adresse marquée inhabitée
+//   { statut: null }                                                                         pas encore visitée
+// Une adresse regroupée (« Même boîte que… ») prend l'état de son adresse principale : c'est la même boîte aux lettres,
+// même quand la principale est dans un autre secteur de la commune (regroupement miroir). `indexSecteur` = passages de ce
+// secteur, `indexBase` = passages de tous les secteurs de la commune (indexerPassages). Une adresse inhabitée n'a pas
+// d'état de visite : comme dans la grille de saisie, elle prime sur un éventuel passage.
+export function etatsAdresses(secteur, adresses, indexSecteur, indexBase = indexSecteur) {
+  const commune = secteur && secteur.commune;
+  const inhabitees = new Set((secteur?.inhabitees || []).map(a => cleAdresse(commune, a)).filter(Boolean));
+  const principaleDe = new Map();                       // clé d'une adresse secondaire → clé de sa principale
+  for (const f of secteur?.fusions || []) {
+    const kp = cleAdresse(commune, f.principale);
+    if (!kp) continue;
+    for (const s of f.secondaires || []) { const ks = cleAdresse(commune, s); if (ks && ks !== kp) principaleDe.set(ks, kp); }
+  }
+  return adresses.map(a => {
+    if (inhabitees.has(a.cle)) return { statut: "inhabitee" };
+    let p = indexSecteur.get(a.cle);
+    if (!p && principaleDe.has(a.cle)) {
+      const kp = principaleDe.get(a.cle);
+      p = indexSecteur.get(kp) || indexBase.get(kp);
+    }
+    return p ? { statut: p.statut || null, passage: p } : { statut: null };
+  });
 }
 
 // ── Diagnostic des rues saisies dans un secteur (formulaire « Modifier le secteur ») ──
