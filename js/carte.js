@@ -207,9 +207,9 @@ export async function initCarte(containerId, options={}) {
   return map;
 }
 // ── Ce que l'équipier a saisi sur une adresse, vu sur son point ──
-// Le point garde la couleur de son secteur ; une CROIX de la couleur du statut est dessinée dedans (cerclée de blanc
-// pour rester lisible sur un secteur de même teinte). Même palette que la grille des numéros de l'équipier (saisie
-// rapide par rue). Pas encore visitée = point plein sans croix ; inhabitée = point vide (blanc, contour du secteur).
+// Tant qu'elle n'est pas visitée, l'adresse est un point de la couleur de son secteur. Dès qu'un passage est saisi, le rond
+// perd cette couleur (blanc neutre) et ne garde qu'une CROIX de la couleur du statut. Même palette que la grille des
+// numéros de l'équipier (saisie rapide par rue). Inhabitée = point vide (blanc, contour du secteur).
 export const COULEURS_STATUT_NUM = {
   don:     { bg: "#16A34A", label: "Don" },
   offert:  { bg: "#2563EB", label: "Offert" },
@@ -244,8 +244,9 @@ function creerPoint(latlng, options) {
 }
 function styleEtat(statut, couleurSecteur) {
   const c = COULEURS_STATUT_NUM[statut];
-  // saisi : point un peu plus gros pour que la croix reste lisible
-  if (c) return { fillColor: couleurSecteur, color: "#FFFFFF", weight: 1, fillOpacity: 0.95, facteur: 1.9, croix: c.bg };
+  // saisi : le rond perd la couleur de son secteur (blanc neutre, fin contour gris) et ne garde que la croix de couleur ;
+  // un peu plus gros pour que la croix reste lisible
+  if (c) return { fillColor: "#FFFFFF", color: "#94A3B8", weight: 1, fillOpacity: 0.97, facteur: 1.8, croix: c.bg };
   if (statut === "inhabitee") return { fillColor: "#FFFFFF", color: couleurSecteur, weight: 1.5, fillOpacity: 0.9, facteur: 0.95, croix: null };
   return { fillColor: couleurSecteur, color: "#FFFFFF", weight: 1, fillOpacity: 0.8, facteur: 1, croix: null };
 }
@@ -274,10 +275,11 @@ function popupAdresse(m, entete = "") {
 }
 // Pastille de légende : un point (couleur « secteur » neutre) avec la croix du statut, ou vide (inhabitée), ou plein sans croix.
 export function pastilleLegende(type, couleur) {
-  const croix = `<path d="M5.2 5.2l5.6 5.6M10.8 5.2l-5.6 5.6" stroke-linecap="round" fill="none"`;
-  if (type === "croix") return `<svg class="legend-pastille" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="7.2" fill="#94A3B8" stroke="#fff" stroke-width="1"/>${croix} stroke="#fff" stroke-width="3.4"/>${croix} stroke="${couleur}" stroke-width="1.9"/></svg>`;
-  if (type === "vide") return `<svg class="legend-pastille" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.6" fill="#fff" stroke="#94A3B8" stroke-width="1.6"/></svg>`;
-  return `<svg class="legend-pastille" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="7.2" fill="#94A3B8" stroke="#fff" stroke-width="1"/></svg>`;
+  const svg = corps => `<svg class="legend-pastille" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">${corps}</svg>`;
+  // saisi : rond blanc (plus de couleur de secteur) + croix de la couleur du statut
+  if (type === "croix") return svg(`<circle cx="8" cy="8" r="7" fill="#fff" stroke="#94A3B8" stroke-width="1.2"/><path d="M5.2 5.2l5.6 5.6M10.8 5.2l-5.6 5.6" stroke="${couleur}" stroke-width="2.2" stroke-linecap="round" fill="none"/>`);
+  if (type === "vide") return svg(`<circle cx="8" cy="8" r="6.6" fill="#fff" stroke="#94A3B8" stroke-width="1.6"/>`);
+  return svg(`<circle cx="8" cy="8" r="7.2" fill="#94A3B8" stroke="#fff" stroke-width="1"/>`);   // pas encore visitée : couleur du secteur
 }
 
 // Taille des points d'adresse selon le zoom : trop gros de loin, ils fusionnent en taches

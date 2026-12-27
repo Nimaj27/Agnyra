@@ -745,19 +745,20 @@ la console Firebase (document `admins/<e-mail en minuscules>` avec `organisation
 
 Demande de l'utilisateur : le visuel des points d'adresse (carte de l'équipier **et** carte du tableau de bord de l'Amicale) doit
 changer selon ce que l'équipier a saisi. Avant : tous les points d'un secteur avaient la couleur du secteur, quelle que soit la saisie.
-**Premier jet écarté** : recolorer tout le point dans la couleur du statut. L'utilisateur a préféré **une croix de couleur dans le point**.
-- **Rendu** : le point **garde la couleur de son secteur** (c'est ce qui distingue les secteurs entre eux) ; une **croix ✕ de la couleur du
-  statut** est dessinée dedans, cerclée de blanc (sinon une croix verte sur un secteur vert, ou bleue sur un secteur bleu, serait invisible).
-  Un point saisi est plus gros (×1,9) pour que la croix se lise, et dessiné **au-dessus** de ses voisins non visités (`bringToFront`).
+**Premiers jets écartés** : (1) recolorer tout le point dans la couleur du statut ; (2) garder la couleur du secteur et y ajouter une croix.
+L'utilisateur veut finalement **une croix de couleur, sans la couleur du secteur** une fois le passage saisi.
+- **Rendu** : tant qu'une adresse n'est **pas visitée**, son point a la **couleur de son secteur** (c'est ce qui distingue les secteurs entre eux).
+  Dès qu'un passage est saisi, le **rond perd la couleur du secteur** (blanc neutre, fin contour gris) et ne garde qu'une **croix ✕ de la couleur
+  du statut**. Un point saisi est plus gros (×1,8) pour que la croix se lise, et dessiné **au-dessus** de ses voisins non visités (`bringToFront`).
+  Conséquence assumée : un point saisi n'indique plus son secteur par sa couleur (la zone légère et les voisins non visités le font encore).
   Couleurs de croix = `COULEURS_STATUT_NUM`, désormais exportée par `carte.js` (elle vivait dans `app.js`) et **partagée avec la grille des
   numéros** : don vert `#16A34A`, offert bleu `#2563EB`, refus rouge `#EF4444`, absent jaune `#EAB308`, à relancer orange `#F97316`, sans
-  réponse gris `#6B7280`. **Inhabitée** = point vide (blanc, contour du secteur). **Pas encore visitée** = point plein sans croix.
-  Les points gris « sans secteur » ne changent pas.
+  réponse gris `#6B7280`. **Inhabitée** = point vide (blanc, contour de la couleur du secteur). Les points gris « sans secteur » ne changent pas.
 - **Dessin de la croix** : Leaflet ne sait pas dessiner une croix dans un `circleMarker`. `creerPoint()` (`carte.js`) crée une sous-classe de
   `L.CircleMarker` (définie à la première utilisation, Leaflet n'étant chargé qu'à l'ouverture d'une carte) dont `_updatePath` appelle le dessin du
   cercle du rendu canvas puis trace la croix sur le même contexte (`_croix` = couleur, `null` = pas de croix). Reste en rendu canvas : des
   milliers de points sans coût DOM. Marche seulement avec `L.canvas` (les trois cartes l'utilisent). `pastilleLegende(type, couleur)` dessine les
-  pastilles des légendes (SVG), `type` = `"croix"`, `"vide"` ou `"plein"`.
+  pastilles des légendes (SVG), `type` = `"croix"` (rond blanc + croix), `"vide"` (inhabitée) ou `"plein"` (pas encore visitée).
 - **Lien point ↔ passage** (`geoloc.js`) : `adressesSecteur(secteur)` (`pointsSecteur` en dérive, résultat identique) rend `{lon, lat, numero, rue,
   cle}` ; `cleAdresse(commune, "12 Rue X")` donne la même clé quelle que soit la casse, les accents, la ponctuation ou le nom **jumeau** de la
   rue (une adresse saisie sous « Residence le Clos des Lilas » colore le point de « Clos des Lilas ») ; `indexerPassages(commune, passages)`

@@ -747,7 +747,7 @@ function parseCSV(text) {
 // Incrémenter le numéro mineur (x.Y) à chaque changement notable, le majeur
 // pour une refonte importante.
 const CHANGELOG = [
-  { version: "1.23", date: "2026-12-27", texte: "Cartes : les points d'adresse gardent la couleur de leur secteur et affichent une croix de couleur dès que l'équipier a saisi quelque chose. Croix verte = don, bleue = offert, rouge = refus, jaune = absent, orange = à relancer, grise = sans réponse ; un point vide = adresse inhabitée ; un point plein sans croix = pas encore visitée. C'est la même palette que la grille des numéros. Côté équipier, la mini carte du secteur se met à jour dès qu'un passage est enregistré ; côté Amicale, la carte du tableau de bord se met à jour à chaque saisie sans recadrer la vue, et toucher un point affiche l'adresse, son état, le montant et l'équipe. Une adresse regroupée (« Même boîte que… ») prend la croix de son adresse principale. Une légende est ajoutée sous chaque carte." },
+  { version: "1.23", date: "2026-12-27", texte: "Cartes : un point d'adresse a la couleur de son secteur tant qu'il n'a pas été visité ; dès que l'équipier a saisi quelque chose, le rond perd cette couleur (il devient blanc) et ne garde qu'une croix de couleur. Croix verte = don, bleue = offert, rouge = refus, jaune = absent, orange = à relancer, grise = sans réponse ; un point vide = adresse inhabitée. C'est la même palette que la grille des numéros. Côté équipier, la mini carte du secteur se met à jour dès qu'un passage est enregistré ; côté Amicale, la carte du tableau de bord se met à jour à chaque saisie sans recadrer la vue, et toucher un point affiche l'adresse, son état, le montant et l'équipe. Une adresse regroupée (« Même boîte que… ») prend la croix de son adresse principale. Une légende est ajoutée sous chaque carte." },
   { version: "1.22", admin: true, date: "2026-12-02", texte: "Page Configuration : la nouvelle carte « Accès à l'espace Amicale » permet de gérer les administrateurs sans passer par la console Firebase : liste des personnes qui ont accès, ajout par adresse Google, retrait. Un admin gère les accès de sa caserne ; un super-admin gère toutes les casernes. L'ancien champ « Admins autorisés », qui n'avait aucun effet, est supprimé. Les règles Firestore (firestore.rules) doivent être republiées une fois dans la console pour que cette carte fonctionne." },
   { version: "1.21", date: "2026-11-25", texte: "Un foyer encore absent au 3ème passage prend désormais son propre statut « Sans réponse » (gris) au lieu de rester « Absent ». Il est toujours compté comme traité et n'est plus relancé ; on le reconnaît dans la liste des passages, dans la grille de la rue (numéro gris, avec sa légende), dans les statistiques, le bilan de l'équipe et le PDF. Le compteur « traités / boîtes restantes » de la page d'un secteur tient aussi compte de cette règle." },
   { version: "1.20", date: "2026-11-25", texte: "Foyers absents : au 3ème passage, un foyer encore absent est désormais compté comme traité (boîtes traitées et restantes, avancement de l'équipe, totaux du secteur) et retiré de la liste des relances. Il garde le statut « Absent » dans les passages. Avant le 3ème passage, rien ne change : un foyer absent reste à revoir et n'est pas compté comme traité. La fenêtre de relance prévient au 3ème passage." },
@@ -949,7 +949,7 @@ async function renderDashboard() {
       <div id="map-legend" class="map-legend">
         <span><i style="background:#9CA3AF"></i> Non affecté</span>
       </div>
-      <div class="map-legend map-legend--points" title="Chaque point est une adresse (couleur de son secteur) : la croix dedans indique ce que l'équipier y a saisi">
+      <div class="map-legend map-legend--points" title="Chaque point est une adresse : de la couleur de son secteur tant qu'elle n'est pas visitée, puis un rond blanc avec une croix de la couleur de ce que l'équipier y a saisi">
         <strong>Croix :</strong>
         ${Object.values(COULEURS_STATUT_NUM).map(v => `<span>${pastilleLegende("croix", v.bg)} ${h(v.label)}</span>`).join('')}
         <span>${pastilleLegende("vide")} Inhabitée</span>
@@ -4036,7 +4036,7 @@ async function renderTerrainPassages() {
 
       <!-- Mini carte du secteur -->
       <div id="terrain-secteur-map" style="height:200px;margin:0 16px 8px;border-radius:12px;overflow:hidden;border:1.5px solid var(--gris-bord);"></div>
-      <div class="map-legend map-legend--points map-legend--terrain" title="Chaque point est une adresse : la croix dedans indique ce que ton équipe y a saisi">
+      <div class="map-legend map-legend--points map-legend--terrain" title="Chaque point est une adresse : de la couleur du secteur tant qu'elle n'est pas visitée, puis un rond blanc avec une croix de la couleur de ce que ton équipe y a saisi">
         ${['don', 'offert', 'refuse', 'absent', 'relance', 'sans_reponse'].map(k => `<span>${pastilleLegende("croix", COULEURS_STATUT_NUM[k].bg)} ${h(COULEURS_STATUT_NUM[k].label)}</span>`).join('')}
         <span>${pastilleLegende("plein")} Pas encore visité</span>
       </div>
