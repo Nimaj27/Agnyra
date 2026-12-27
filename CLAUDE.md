@@ -741,24 +741,32 @@ la console Firebase (document `admins/<e-mail en minuscules>` avec `organisation
   `firebase.js` branchées sur ces règles (dont : une personne ajoutée a réellement accès à `config`, une personne retirée le perd aussitôt) ; interface dans
   Chromium (admin simple, super-admin, refus, liste illisible, texte piégé échappé). **Non testé dans l'application déployée.**
 
-## Points d'adresse de la carte colorés selon la saisie de l'équipier (27/12, v1.23)
+## Points d'adresse de la carte : croix de couleur selon la saisie de l'équipier (27/12, v1.23)
 
 Demande de l'utilisateur : le visuel des points d'adresse (carte de l'équipier **et** carte du tableau de bord de l'Amicale) doit
 changer selon ce que l'équipier a saisi. Avant : tous les points d'un secteur avaient la couleur du secteur, quelle que soit la saisie.
-- **Couleurs** (`COULEURS_STATUT_NUM`, désormais exportée par `carte.js` — elle vivait dans `app.js` — pour que la grille des numéros et
-  la carte partagent la même palette) : don vert `#16A34A`, offert bleu `#2563EB`, refus rouge `#EF4444`, absent jaune `#EAB308`, à relancer
-  orange `#F97316`, sans réponse gris foncé `#6B7280`, **inhabitée** gris clair `#E5E7EB`. Une adresse **pas encore visitée** garde la couleur de
-  son secteur. Un point saisi est plus gros (×1,35) et cerclé de sombre : c'est ce qui le distingue d'un point de secteur de même teinte
-  (secteur bleu / « offert » bleu, secteur vert / « don » vert). Les points gris « sans secteur » ne changent pas.
+**Premier jet écarté** : recolorer tout le point dans la couleur du statut. L'utilisateur a préféré **une croix de couleur dans le point**.
+- **Rendu** : le point **garde la couleur de son secteur** (c'est ce qui distingue les secteurs entre eux) ; une **croix ✕ de la couleur du
+  statut** est dessinée dedans, cerclée de blanc (sinon une croix verte sur un secteur vert, ou bleue sur un secteur bleu, serait invisible).
+  Un point saisi est plus gros (×1,9) pour que la croix se lise, et dessiné **au-dessus** de ses voisins non visités (`bringToFront`).
+  Couleurs de croix = `COULEURS_STATUT_NUM`, désormais exportée par `carte.js` (elle vivait dans `app.js`) et **partagée avec la grille des
+  numéros** : don vert `#16A34A`, offert bleu `#2563EB`, refus rouge `#EF4444`, absent jaune `#EAB308`, à relancer orange `#F97316`, sans
+  réponse gris `#6B7280`. **Inhabitée** = point vide (blanc, contour du secteur). **Pas encore visitée** = point plein sans croix.
+  Les points gris « sans secteur » ne changent pas.
+- **Dessin de la croix** : Leaflet ne sait pas dessiner une croix dans un `circleMarker`. `creerPoint()` (`carte.js`) crée une sous-classe de
+  `L.CircleMarker` (définie à la première utilisation, Leaflet n'étant chargé qu'à l'ouverture d'une carte) dont `_updatePath` appelle le dessin du
+  cercle du rendu canvas puis trace la croix sur le même contexte (`_croix` = couleur, `null` = pas de croix). Reste en rendu canvas : des
+  milliers de points sans coût DOM. Marche seulement avec `L.canvas` (les trois cartes l'utilisent). `pastilleLegende(type, couleur)` dessine les
+  pastilles des légendes (SVG), `type` = `"croix"`, `"vide"` ou `"plein"`.
 - **Lien point ↔ passage** (`geoloc.js`) : `adressesSecteur(secteur)` (`pointsSecteur` en dérive, résultat identique) rend `{lon, lat, numero, rue,
   cle}` ; `cleAdresse(commune, "12 Rue X")` donne la même clé quelle que soit la casse, les accents, la ponctuation ou le nom **jumeau** de la
   rue (une adresse saisie sous « Residence le Clos des Lilas » colore le point de « Clos des Lilas ») ; `indexerPassages(commune, passages)`
   (le plus récent l'emporte, les ventes hors secteur sont ignorées) ; `etatsAdresses(secteur, adresses, indexSecteur, indexBase)` rend
   `{statut, passage}` par adresse. Une adresse **regroupée** (« Même boîte que… ») prend l'état de sa principale — même quand celle-ci est dans
   un autre secteur de la commune (regroupement miroir, d'où `indexBase`) ; une adresse **inhabitée** prime sur un passage (comme dans la grille).
-  La couleur suit `statut` (comme la grille) : un absent noté « à relancer » reste jaune, orange = statut `relance`.
-- **Carte de l'équipier** (`afficherSecteurUnique(map, secteur, passages)`, `majPointsSecteurUnique(map, secteur, passages)`) : les points se
-  recolorent à chaque changement de la liste des passages (écouteur `ecouterPassagesSecteur`) et du document du secteur (regroupement, inhabitée) ;
+  La croix suit `statut` (comme la grille) : un absent noté « à relancer » reste jaune, orange = statut `relance`.
+- **Carte de l'équipier** (`afficherSecteurUnique(map, secteur, passages)`, `majPointsSecteurUnique(map, secteur, passages)`) : les croix se
+  mettent à jour à chaque changement de la liste des passages (écouteur `ecouterPassagesSecteur`) et du document du secteur (regroupement, inhabitée) ;
   seuls les points dont l'état change sont redessinés. Fonctionne hors ligne (les écouteurs voient les écritures locales). Légende sous la carte.
   Un secteur à polygone précalculé (`POLYGONES_SECTEURS`) ou sans adresses connues n'a pas de points : rien ne change pour lui.
 - **Carte du tableau de bord** : `afficherSecteursSurCarte(map, secteurs, equipes, passages, {conserverVue})`. Les passages sont ceux que
@@ -766,12 +774,12 @@ changer selon ce que l'équipier a saisi. Avant : tous les points d'un secteur a
   montant d'un don et l'équipe, puis la fiche du secteur (fenêtre construite à l'ouverture : pas de coût pour des milliers de points ; tout passe par
   `esc()`). Deux garde-fous : la carte se redessine **une seule fois à la fois** (`refreshCarte` / `dessinerCarte`, sinon deux dessins qui se
   chevauchent superposaient des points aux couleurs périmées) et **la vue n'est plus recadrée** après le premier dessin (`conserverVue` : sans cela,
-  chaque saisie d'un équipier ramenait l'administrateur à la vue d'ensemble). Légende des couleurs sous la carte.
+  chaque saisie d'un équipier ramenait l'administrateur à la vue d'ensemble). Légende des croix sous la carte.
 - **Rafraîchissement** : la carte du tableau de bord se redessine quand un secteur change (écouteur `ecouterSecteurs`), donc à chaque saisie qui
   modifie les totaux. Limite connue : une correction qui ne change aucun total (ex. absent → à relancer sans nouvelle visite) n'est visible sur la
   carte qu'au prochain changement d'un secteur ou en rouvrant le tableau de bord. Un écouteur sur tous les passages réglerait cela mais ajouterait
   des lectures Firestore (point sensible) : non fait.
-- Testé dans Chromium (Leaflet + turf réels, vraie base d'adresses de Pacy-sur-Eure, deux secteurs) : couleur par statut, vente hors secteur
+- Testé dans Chromium (Leaflet + turf réels, vraie base d'adresses de Pacy-sur-Eure, deux secteurs ; captures à plusieurs zooms) : croix par statut, vente hors secteur
   ignorée, regroupement et regroupement miroir, inhabitée, don → refus → suppression sur la carte de l'équipier, fenêtre d'un point (texte piégé
   échappé), vue conservée au redessin ; fonctions de `geoloc.js` comparées à l'ancien `pointsSecteur` sur 3 communes. **Non testé dans
   l'application déployée** (écrans réels avec Firestore).

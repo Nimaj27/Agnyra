@@ -206,9 +206,10 @@ export async function initCarte(containerId, options={}) {
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution:'© OpenStreetMap contributors', maxZoom:19 }).addTo(map);
   return map;
 }
-// ── Couleur d'un point d'adresse selon ce que l'équipier a saisi ──
-// Même palette que la grille des numéros de l'équipier (saisie rapide par rue) : une adresse a la même couleur
-// dans la grille et sur la carte. Pas encore visitée = couleur du secteur ; inhabitée = gris clair.
+// ── Ce que l'équipier a saisi sur une adresse, vu sur son point ──
+// Le point garde la couleur de son secteur ; une CROIX de la couleur du statut est dessinée dedans (cerclée de blanc
+// pour rester lisible sur un secteur de même teinte). Même palette que la grille des numéros de l'équipier (saisie
+// rapide par rue). Pas encore visitée = point plein sans croix ; inhabitée = point vide (blanc, contour du secteur).
 export const COULEURS_STATUT_NUM = {
   don:     { bg: "#16A34A", label: "Don" },
   offert:  { bg: "#2563EB", label: "Offert" },
@@ -217,33 +218,66 @@ export const COULEURS_STATUT_NUM = {
   sans_reponse: { bg: "#6B7280", label: "Sans réponse" },
   relance: { bg: "#F97316", label: "À relancer" }
 };
-const COULEUR_INHABITEE = "#E5E7EB";
+// Point d'adresse : un cercle (rendu canvas) qui, quand `_croix` est renseignée, porte une croix de cette couleur.
+// Défini à la première utilisation : Leaflet n'est chargé qu'à l'ouverture d'une carte.
+let _PointAdresse = null;
+function creerPoint(latlng, options) {
+  if (!_PointAdresse) {
+    _PointAdresse = L.CircleMarker.extend({
+      _updatePath() {
+        this._renderer._updateCircle(this);
+        const r = this._renderer, ctx = r._ctx;
+        if (!this._croix || !ctx || !r._drawing || this._empty()) return;
+        const p = this._point, k = Math.max(this._radius * 0.5, 1.2), w = Math.max(this._radius * 0.42, 1.5);
+        ctx.save();
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(p.x - k, p.y - k); ctx.lineTo(p.x + k, p.y + k);
+        ctx.moveTo(p.x + k, p.y - k); ctx.lineTo(p.x - k, p.y + k);
+        ctx.strokeStyle = "#FFFFFF"; ctx.lineWidth = w + 1.2; ctx.stroke();   // liseré blanc : croix lisible sur toute couleur de secteur
+        ctx.strokeStyle = this._croix; ctx.lineWidth = w; ctx.stroke();
+        ctx.restore();
+      }
+    });
+  }
+  return new _PointAdresse(latlng, options);
+}
 function styleEtat(statut, couleurSecteur) {
   const c = COULEURS_STATUT_NUM[statut];
-  if (c) return { fillColor: c.bg, color: "#1F2937", weight: 1.2, fillOpacity: 1, facteur: 1.35 };
-  if (statut === "inhabitee") return { fillColor: COULEUR_INHABITEE, color: "#9CA3AF", weight: 1, fillOpacity: 0.9, facteur: 0.9 };
-  return { fillColor: couleurSecteur, color: "#FFFFFF", weight: 1, fillOpacity: 0.8, facteur: 1 };
+  // saisi : point un peu plus gros pour que la croix reste lisible
+  if (c) return { fillColor: couleurSecteur, color: "#FFFFFF", weight: 1, fillOpacity: 0.95, facteur: 1.9, croix: c.bg };
+  if (statut === "inhabitee") return { fillColor: "#FFFFFF", color: couleurSecteur, weight: 1.5, fillOpacity: 0.9, facteur: 0.95, croix: null };
+  return { fillColor: couleurSecteur, color: "#FFFFFF", weight: 1, fillOpacity: 0.8, facteur: 1, croix: null };
 }
 function libelleEtat(statut) {
   return COULEURS_STATUT_NUM[statut]?.label || (statut === "inhabitee" ? "Inhabitée" : "Pas encore visitée");
 }
-// Applique l'état d'une adresse à son point (couleur, contour, taille). `rayon` : rayon de base au zoom courant.
+// Applique l'état d'une adresse à son point (croix, contour, taille). `rayon` : rayon de base au zoom courant.
 function appliquerEtat(m, etat, rayon) {
   const st = styleEtat(etat.statut, m._couleurSecteur);
-  m._etat = etat; m._facteur = st.facteur;
-  m.setStyle({ color: st.color, weight: st.weight, fillColor: st.fillColor, fillOpacity: st.fillOpacity });
+  m._etat = etat; m._facteur = st.facteur; m._croix = st.croix;
+  m.setStyle({ color: st.color, weight: st.weight, fillColor: st.fillColor, fillOpacity: st.fillOpacity });   // redessine le point
   m.setRadius(rayon * st.facteur);
+  if (m._croix && m._map) m.bringToFront();     // point déjà sur la carte (saisie en direct) : au-dessus de ses voisins
 }
 // Contenu de la fenêtre d'un point : adresse, état, et pour un passage saisi le montant et l'équipe.
 function popupAdresse(m, entete = "") {
   const a = m._adresse, etat = m._etat || { statut: null }, p = etat.passage;
-  const c = COULEURS_STATUT_NUM[etat.statut]?.bg || (etat.statut === "inhabitee" ? "#9CA3AF" : m._couleurSecteur);
+  const c = COULEURS_STATUT_NUM[etat.statut]?.bg || "#6B7280";
+  const signe = COULEURS_STATUT_NUM[etat.statut] ? "✕" : etat.statut === "inhabitee" ? "○" : "●";
   let detail = "";
   if (p && etat.statut === "don") detail = ` · ${Number(p.montant || 0).toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
   if (p && p.equipeNom) detail += `<br><span style="color:#666">👥 ${esc(p.equipeNom)}</span>`;
   return `<div style="font-family:Inter,sans-serif;min-width:160px;"><strong>${esc(a.numero)} ${esc(a.rue)}</strong><br>`
-    + `<span style="color:${esc(c)};font-weight:600">● ${esc(libelleEtat(etat.statut))}</span>${detail}`
+    + `<span style="color:${esc(c)};font-weight:700">${signe} ${esc(libelleEtat(etat.statut))}</span>${detail}`
     + (entete ? `<hr style="border:0;border-top:1px solid #E5E7EB;margin:8px 0">${entete}` : "") + `</div>`;
+}
+// Pastille de légende : un point (couleur « secteur » neutre) avec la croix du statut, ou vide (inhabitée), ou plein sans croix.
+export function pastilleLegende(type, couleur) {
+  const croix = `<path d="M5.2 5.2l5.6 5.6M10.8 5.2l-5.6 5.6" stroke-linecap="round" fill="none"`;
+  if (type === "croix") return `<svg class="legend-pastille" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="7.2" fill="#94A3B8" stroke="#fff" stroke-width="1"/>${croix} stroke="#fff" stroke-width="3.4"/>${croix} stroke="${couleur}" stroke-width="1.9"/></svg>`;
+  if (type === "vide") return `<svg class="legend-pastille" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6.6" fill="#fff" stroke="#94A3B8" stroke-width="1.6"/></svg>`;
+  return `<svg class="legend-pastille" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="7.2" fill="#94A3B8" stroke="#fff" stroke-width="1"/></svg>`;
 }
 
 // Taille des points d'adresse selon le zoom : trop gros de loin, ils fusionnent en taches
@@ -382,7 +416,7 @@ export async function afficherSecteursSurCarte(map, secteurs, equipes=[], passag
       // il garde la couleur du secteur. La fenêtre du point (adresse + état) se construit à l'ouverture.
       const etats = etatsAdresses(secteur, adressesDuSecteur, indexerPassages(secteur.commune, passagesDuSecteur.get(secteur.id)), indexDeLaBase(baseDe(secteur)));
       const marqueurs = adressesDuSecteur.map((a, i) => {
-        const m = L.circleMarker([a.lat, a.lon], { renderer: rendu, radius: rayon0 });
+        const m = creerPoint([a.lat, a.lon], { renderer: rendu, radius: rayon0 });
         m._adresse = a; m._couleurSecteur = couleur;
         appliquerEtat(m, etats[i], rayon0);
         return m.bindPopup(() => popupAdresse(m, popupHtml));
@@ -405,6 +439,8 @@ export async function afficherSecteursSurCarte(map, secteurs, equipes=[], passag
       map.setView(L.latLngBounds(points.map(m => m.getLatLng())).getCenter(), ZOOM_MIN_VUE_INITIALE, { animate:false });
     }
   }
+  // Les points saisis (avec croix) sont dessinés au-dessus de leurs voisins non visités
+  points.forEach(m => { if (m._croix) m.bringToFront(); });
   map._pointsAdresses = points;
   if (!map._zoomPointsLie) { map._zoomPointsLie = true; map.on("zoomend", () => ajusterRayonPoints(map)); }
   ajusterRayonPoints(map);
@@ -448,13 +484,14 @@ export async function afficherSecteurUnique(map, secteur, passages=[]) {
       const index = indexerPassages(secteur.commune, passages);
       const etats = etatsAdresses(secteur, adresses, index, index);
       map._pointsSecteurUnique = adresses.map((a, i) => {
-        const m = L.circleMarker([a.lat, a.lon], { renderer: rendu, radius: 3.5 });
+        const m = creerPoint([a.lat, a.lon], { renderer: rendu, radius: 3.5 });
         m._adresse = a; m._couleurSecteur = couleur;
         appliquerEtat(m, etats[i], 3.5);
         m.bindPopup(() => popupAdresse(m)).addTo(groupe);
         return m;
       });
       groupe.addTo(map);
+      map._pointsSecteurUnique.forEach(m => { if (m._croix) m.bringToFront(); });   // les points saisis au-dessus des autres
       const b = groupe.getBounds();
       if (b.isValid()) map.fitBounds(b, { padding: [25, 25] });
       return groupe;

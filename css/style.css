@@ -1606,6 +1606,5 @@ body {
 /* Légende des points de la carte (couleur = saisie de l'équipier) */
 .map-legend--points { align-items: center; margin-top: var(--sp-2); }
 .map-legend--points strong { color: var(--ardoise); font-size: .8rem; }
-.map-legend i.legend-rond { border-radius: 50%; }
-.map-legend i.legend-rond--secteur { background: conic-gradient(#E50410 0 33%, #2563EB 0 66%, #16A34A 0); opacity: .75; }
+.map-legend .legend-pastille { flex-shrink: 0; }
 .map-legend--terrain { margin: 0 16px 16px; gap: var(--sp-2) var(--sp-3); font-size: .74rem; }
